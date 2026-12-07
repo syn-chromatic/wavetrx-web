@@ -1,4 +1,4 @@
-# WaveTrx Web: phone-to-phone chat over sound
+# WaveTrx Web: phone-to-phone chat over sound.
 
 This adds a browser version of WaveTrx to the repository. The protocol is still
 your original Rust code: `wavetrx` is compiled to WebAssembly, and a small web
