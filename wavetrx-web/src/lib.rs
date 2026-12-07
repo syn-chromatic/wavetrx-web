@@ -26,21 +26,41 @@ fn pulse_lengths(speed: &str) -> (Duration, Duration) {
     match speed {
         "turbo" => (Duration::from_micros(1_000), Duration::from_micros(0)),
         "fast" => (FastProfile::PULSE_LENGTH_US, FastProfile::PULSE_GAP_US),
-        "default" => (DefaultProfile::PULSE_LENGTH_US, DefaultProfile::PULSE_GAP_US),
+        "default" => (
+            DefaultProfile::PULSE_LENGTH_US,
+            DefaultProfile::PULSE_GAP_US,
+        ),
         "robust" => (Duration::from_micros(2_000), Duration::from_micros(2_000)),
         "slow" => (Duration::from_micros(4_000), Duration::from_micros(4_000)),
+        "voice" => (Duration::from_micros(4_000), Duration::from_micros(2_000)),
         _ => (FastProfile::PULSE_LENGTH_US, FastProfile::PULSE_GAP_US),
     }
 }
 
-/// Same five frequencies as DefaultProfile; only the timing changes.
+/// Frequencies as [LOW, NEXT, HIGH, START, END] in Hz.
+///
+/// Every speed uses DefaultProfile's 1-9 kHz plan, except "voice": phones
+/// that put the microphone in voice-processing mode (iPhone Safari) low-pass
+/// the input, so "voice" squeezes the same layout into 1-3 kHz. With 4 ms
+/// tones the FFT bins are 250 Hz wide, so 500 Hz spacing is still two bins
+/// apart, the same ratio as 2 kHz spacing with 1 kHz bins.
+fn frequency_plan(speed: &str) -> [f32; 5] {
+    match speed {
+        "voice" => [1_000.0, 1_500.0, 2_000.0, 2_500.0, 3_000.0],
+        _ => [
+            DefaultProfile::BIT_TONE_LOW,
+            DefaultProfile::MARKER_TONE_NEXT,
+            DefaultProfile::BIT_TONE_HIGH,
+            DefaultProfile::MARKER_TONE_START,
+            DefaultProfile::MARKER_TONE_END,
+        ],
+    }
+}
+
 fn make_profile(speed: &str) -> Profile {
-    let markers = Markers::new(
-        DefaultProfile::MARKER_TONE_START,
-        DefaultProfile::MARKER_TONE_END,
-        DefaultProfile::MARKER_TONE_NEXT,
-    );
-    let bits = Bits::new(DefaultProfile::BIT_TONE_HIGH, DefaultProfile::BIT_TONE_LOW);
+    let [low, next, high, start, end] = frequency_plan(speed);
+    let markers = Markers::new(start, end, next);
+    let bits = Bits::new(high, low);
     let (tone, gap) = pulse_lengths(speed);
     Profile::new(markers, bits, Pulses::new(tone, gap))
 }
@@ -56,16 +76,10 @@ pub fn pulse_timing(speed: &str) -> Vec<u32> {
     vec![tone.as_micros() as u32, gap.as_micros() as u32]
 }
 
-/// The five tone frequencies in Hz: LOW, NEXT, HIGH, START, END.
+/// The five tone frequencies in Hz for a speed: LOW, NEXT, HIGH, START, END.
 #[wasm_bindgen]
-pub fn tone_frequencies() -> Vec<f32> {
-    vec![
-        DefaultProfile::BIT_TONE_LOW,
-        DefaultProfile::MARKER_TONE_NEXT,
-        DefaultProfile::BIT_TONE_HIGH,
-        DefaultProfile::MARKER_TONE_START,
-        DefaultProfile::MARKER_TONE_END,
-    ]
+pub fn tone_frequencies(speed: &str) -> Vec<f32> {
+    frequency_plan(speed).to_vec()
 }
 
 #[wasm_bindgen]
@@ -102,6 +116,7 @@ pub struct WebReceiver {
     rx: Receiver,
     magnitude: FourierMagnitude,
     tone_size: usize,
+    freqs: [f32; 5],
     levels: Vec<f32>,
 }
 
@@ -116,6 +131,7 @@ impl WebReceiver {
             rx: Receiver::new(profile, spec),
             magnitude: FourierMagnitude::new(&pulses, &spec),
             tone_size: pulses.tone_size(),
+            freqs: frequency_plan(speed),
             levels: vec![-120.0; 5],
         }
     }
@@ -132,7 +148,11 @@ impl WebReceiver {
         // floor of 0.1 is absolute. Lift a quiet chunk toward full scale so
         // the floor acts relative to the signal. True silence is left alone.
         let peak = samples.iter().fold(0.0f32, |m, s| m.max(s.abs()));
-        let gain = if peak > 0.004 { (0.9 / peak).min(40.0) } else { 1.0 };
+        let gain = if peak > 0.004 {
+            (0.9 / peak).min(40.0)
+        } else {
+            1.0
+        };
         let mut chunk: Vec<f32> = samples.iter().map(|s| s * gain).collect();
 
         self.update_levels(&chunk);
@@ -171,7 +191,7 @@ impl WebReceiver {
             return;
         }
         // Loudest tone window in this chunk, measured with the library's FFT.
-        let freqs = tone_frequencies();
+        let freqs = self.freqs;
         let mut best = vec![-120.0f32; 5];
         let step = (self.tone_size / 2).max(1);
         let mut start = 0;

@@ -40,6 +40,7 @@
           <option value="default" selected>NORMAL 166</option>
           <option value="robust">ROBUST 125</option>
           <option value="slow">SLOW 62</option>
+          <option value="voice">VOICE 83 · iPhone</option>
         </select>
       </label>
     </header>
@@ -50,7 +51,16 @@
         <span class="status-text" id="status-text">LISTENING</span>
         <span class="status-meta" id="status-meta"></span>
       </div>
-      <canvas class="scope" id="scope" aria-hidden="true"></canvas>
+      <div class="viz-wrap">
+        <canvas class="viz" id="viz" aria-hidden="true"></canvas>
+      </div>
+      <div class="viz-row">
+        <p class="diag" id="diag"></p>
+        <div class="viz-tabs" role="group" aria-label="Display">
+          <button class="viz-tab" type="button" data-view="spectrum" aria-pressed="true">SPECTRUM</button>
+          <button class="viz-tab" type="button" data-view="scope" aria-pressed="false">SCOPE</button>
+        </div>
+      </div>
       <div class="lamps" id="lamps">
         <div class="lamp"><i></i><b>LOW</b><small>1k · 0</small></div>
         <div class="lamp"><i></i><b>NEXT</b><small>3k</small></div>

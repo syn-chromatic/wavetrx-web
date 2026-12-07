@@ -52,8 +52,8 @@ phones, use the GitHub Pages address.
 ## Using it
 
 - Tap **POWER ON** and allow the microphone.
-- Pick the **same speed on both phones**. Only the timing changes; the five
-  frequencies are always 1, 3, 5, 7 and 9 kHz.
+- Pick the **same speed on both phones**. Every speed uses the 1, 3, 5, 7 and
+  9 kHz tones except VOICE, which moves them to 1–3 kHz.
 
 | Speed | Tone | Gap | Bit rate |
 |---|---|---|---|
@@ -62,6 +62,7 @@ phones, use the GitHub Pages address.
 | NORMAL (library DefaultProfile) | 1 ms | 2 ms | 166 bit/s |
 | ROBUST | 2 ms | 2 ms | 125 bit/s |
 | SLOW | 4 ms | 4 ms | 62 bit/s |
+| VOICE (1, 1.5, 2, 2.5, 3 kHz) | 4 ms | 2 ms | 83 bit/s |
 
 - The page always listens, except while it is playing your own message (plus
   0.3 s for the echo to die away).
@@ -77,8 +78,19 @@ phones, use the GitHub Pages address.
 - The page asks the browser to turn off echo cancellation, noise suppression and
   automatic gain, because those would remove or distort the tones. Some phones
   still apply some processing.
-- On iPhones, Safari can play sound more quietly while the microphone is open.
-  Turn the volume all the way up.
+- iPhone Safari puts the microphone in voice-processing mode whenever it is
+  open, even with echo cancellation off: the input is low-passed and its
+  sample rate drops. Use **VOICE** with an iPhone (it is the default there):
+  its tones sit at 1–3 kHz, inside the band that survives. 4 ms tones give
+  250 Hz FFT bins, so 500 Hz spacing keeps the same two-bin separation as
+  the original plan.
+- On iPhone the page works half-duplex: it closes the microphone before
+  sending, switches the audio session to playback for a full-quality
+  loudspeaker, then reopens the microphone. Safari may ask for microphone
+  permission again; choose Allow for the site to stop that.
+- The SPECTRUM view (0–12 kHz) shows what the microphone actually hears, with
+  the current tones marked. The line under it shows the microphone's reported
+  sample rate and the page's audio clock.
 
 ## How the web layer works
 
