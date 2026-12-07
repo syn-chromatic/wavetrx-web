@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["wavetrx", "wavetrx-transmitter", "wavetrx-receiver", "wavetrx-web"]
+members = ["wavetrx", "wavetrx-web"]
 
 
 [profile.release]
