@@ -1,0 +1,16 @@
+[package]
+name = "wavetrx-web"
+version = "0.1.0"
+edition = "2021"
+description = "WebAssembly bindings that run the WaveTrx protocol in a browser"
+license = "GPL-3.0"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# The original protocol library, without the cpal device layer:
+# the browser handles the speaker and the microphone.
+wavetrx = { path = "../wavetrx", default-features = false }
+wasm-bindgen = "0.2"
+console_error_panic_hook = "0.1"

@@ -1,0 +1,190 @@
+//! Thin WebAssembly layer over the WaveTrx library.
+//!
+//! All protocol work (tone generation, framing, FFT, start detection and the
+//! resolver state machine) is done by the original `wavetrx` crate. This file
+//! only moves samples between JavaScript and that code.
+
+use std::time::Duration;
+
+use wasm_bindgen::prelude::*;
+
+use wavetrx::audio::spectrum::FourierMagnitude;
+use wavetrx::audio::types::{AudioSpec, NormSamples, SampleEncoding};
+use wavetrx::consts::{DefaultProfile, FastProfile, DB_THRESHOLD};
+use wavetrx::protocol::profile::{Bits, Markers, Profile, Pulses, SizedPulses};
+use wavetrx::protocol::rx::Receiver;
+use wavetrx::protocol::tx::Transmitter;
+
+#[wasm_bindgen(start)]
+pub fn start() {
+    console_error_panic_hook::set_once();
+}
+
+/// Tone and gap lengths, in microseconds, for each speed in the UI.
+/// "fast" and "default" are the library's own profiles.
+fn pulse_lengths(speed: &str) -> (Duration, Duration) {
+    match speed {
+        "turbo" => (Duration::from_micros(1_000), Duration::from_micros(0)),
+        "fast" => (FastProfile::PULSE_LENGTH_US, FastProfile::PULSE_GAP_US),
+        "default" => (DefaultProfile::PULSE_LENGTH_US, DefaultProfile::PULSE_GAP_US),
+        "robust" => (Duration::from_micros(2_000), Duration::from_micros(2_000)),
+        "slow" => (Duration::from_micros(4_000), Duration::from_micros(4_000)),
+        _ => (FastProfile::PULSE_LENGTH_US, FastProfile::PULSE_GAP_US),
+    }
+}
+
+/// Same five frequencies as DefaultProfile; only the timing changes.
+fn make_profile(speed: &str) -> Profile {
+    let markers = Markers::new(
+        DefaultProfile::MARKER_TONE_START,
+        DefaultProfile::MARKER_TONE_END,
+        DefaultProfile::MARKER_TONE_NEXT,
+    );
+    let bits = Bits::new(DefaultProfile::BIT_TONE_HIGH, DefaultProfile::BIT_TONE_LOW);
+    let (tone, gap) = pulse_lengths(speed);
+    Profile::new(markers, bits, Pulses::new(tone, gap))
+}
+
+fn make_spec(sample_rate: u32) -> AudioSpec {
+    AudioSpec::new(sample_rate, 32, 1, SampleEncoding::F32)
+}
+
+/// Tone length and gap length in microseconds, for the UI's timing.
+#[wasm_bindgen]
+pub fn pulse_timing(speed: &str) -> Vec<u32> {
+    let (tone, gap) = pulse_lengths(speed);
+    vec![tone.as_micros() as u32, gap.as_micros() as u32]
+}
+
+/// The five tone frequencies in Hz: LOW, NEXT, HIGH, START, END.
+#[wasm_bindgen]
+pub fn tone_frequencies() -> Vec<f32> {
+    vec![
+        DefaultProfile::BIT_TONE_LOW,
+        DefaultProfile::MARKER_TONE_NEXT,
+        DefaultProfile::BIT_TONE_HIGH,
+        DefaultProfile::MARKER_TONE_START,
+        DefaultProfile::MARKER_TONE_END,
+    ]
+}
+
+#[wasm_bindgen]
+pub fn db_threshold() -> f32 {
+    DB_THRESHOLD
+}
+
+#[wasm_bindgen]
+pub struct WebTransmitter {
+    tx: Transmitter,
+}
+
+#[wasm_bindgen]
+impl WebTransmitter {
+    #[wasm_bindgen(constructor)]
+    pub fn new(sample_rate: u32, speed: &str) -> WebTransmitter {
+        let profile = make_profile(speed);
+        let spec = make_spec(sample_rate);
+        WebTransmitter {
+            tx: Transmitter::new(&profile, &spec),
+        }
+    }
+
+    /// Text -> UTF-8 bytes -> one WaveTrx frame of f32 samples.
+    pub fn encode(&self, text: &str) -> Result<Vec<f32>, JsError> {
+        self.tx
+            .create(text.as_bytes())
+            .map_err(|e| JsError::new(&e.to_string()))
+    }
+}
+
+#[wasm_bindgen]
+pub struct WebReceiver {
+    rx: Receiver,
+    magnitude: FourierMagnitude,
+    tone_size: usize,
+    levels: Vec<f32>,
+}
+
+#[wasm_bindgen]
+impl WebReceiver {
+    #[wasm_bindgen(constructor)]
+    pub fn new(sample_rate: u32, speed: &str) -> WebReceiver {
+        let profile = make_profile(speed);
+        let spec = make_spec(sample_rate);
+        let pulses: SizedPulses = profile.pulses.into_sized(&spec);
+        WebReceiver {
+            rx: Receiver::new(profile, spec),
+            magnitude: FourierMagnitude::new(&pulses, &spec),
+            tone_size: pulses.tone_size(),
+            levels: vec![-120.0; 5],
+        }
+    }
+
+    /// Feed one chunk of microphone samples. Returns decoded text when a
+    /// complete frame has arrived.
+    pub fn push(&mut self, samples: &[f32]) -> Option<String> {
+        if samples.is_empty() {
+            return None;
+        }
+
+        // Input gain (web glue, not part of the protocol): phones hear each
+        // other far quieter than a desktop loopback, and the library's noise
+        // floor of 0.1 is absolute. Lift a quiet chunk toward full scale so
+        // the floor acts relative to the signal. True silence is left alone.
+        let peak = samples.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+        let gain = if peak > 0.004 { (0.9 / peak).min(40.0) } else { 1.0 };
+        let mut chunk: Vec<f32> = samples.iter().map(|s| s * gain).collect();
+
+        self.update_levels(&chunk);
+
+        let mut norm = NormSamples::from_vec(std::mem::take(&mut chunk));
+        self.rx.add_samples(&mut norm);
+
+        // A call either locks onto START or reads ahead, so call a few times.
+        let mut decoded: Option<String> = None;
+        for _ in 0..3 {
+            if let Some(text) = self.rx.analyze_buffer() {
+                decoded = Some(match decoded {
+                    Some(prev) => prev + &text,
+                    None => text,
+                });
+            }
+        }
+        decoded
+    }
+
+    /// Latest level in dB of LOW, NEXT, HIGH, START, END (for the lamps).
+    pub fn levels(&self) -> Vec<f32> {
+        self.levels.clone()
+    }
+
+    pub fn bits_received(&self) -> u32 {
+        self.rx.bits_received() as u32
+    }
+
+    pub fn is_locked(&self) -> bool {
+        self.rx.is_locked()
+    }
+
+    fn update_levels(&mut self, chunk: &[f32]) {
+        if chunk.len() < self.tone_size || self.tone_size == 0 {
+            return;
+        }
+        // Loudest tone window in this chunk, measured with the library's FFT.
+        let freqs = tone_frequencies();
+        let mut best = vec![-120.0f32; 5];
+        let step = (self.tone_size / 2).max(1);
+        let mut start = 0;
+        while start + self.tone_size <= chunk.len() {
+            let window = &chunk[start..start + self.tone_size];
+            for (i, f) in freqs.iter().enumerate() {
+                let db = self.magnitude.get_magnitude(window, *f);
+                if db.is_finite() && db > best[i] {
+                    best[i] = db;
+                }
+            }
+            start += step;
+        }
+        self.levels = best;
+    }
+}

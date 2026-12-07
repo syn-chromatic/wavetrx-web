@@ -1,0 +1,19 @@
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+[package]
+name = "wavetrx"
+version = "0.1.0"
+edition = "2021"
+
+
+[dependencies]
+hound = "3.5"
+rustfft = "6.2"
+biquad = "0.3"
+cpal = { version = "0.15", optional = true }
+
+[features]
+# `device` = the cpal-based player/recorder used by the desktop binaries.
+# The web build turns it off, because the browser does the audio I/O.
+default = ["device"]
+device = ["dep:cpal"]

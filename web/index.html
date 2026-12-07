@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="theme-color" content="#060906">
+<title>WaveTrx · acoustic modem</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=VT323&family=IBM+Plex+Mono:wght@400;600&display=swap">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="crt" id="crt">
+
+  <!-- Boot screen: audio and the microphone need a tap to start on phones -->
+  <section class="boot" id="boot">
+    <h1 class="boot-logo">WAVETRX</h1>
+    <svg class="boot-wave" viewBox="0 0 320 40" aria-hidden="true">
+      <path d="M0 20 Q 10 2 20 20 T 40 20 T 60 20 T 80 20 Q 85 8 90 20 T 100 20 T 110 20 T 120 20 Q 127 34 134 20 T 148 20 T 162 20 T 176 20 Q 181 6 186 20 T 196 20 T 206 20 T 216 20 Q 226 36 236 20 T 256 20 T 276 20 T 296 20 T 320 20"/>
+    </svg>
+    <p class="tag">ACOUSTIC MODEM · DATA OVER SOUND</p>
+    <div class="bootlog" id="bootlog" aria-live="polite"></div>
+    <button class="power" id="power" type="button"><span class="power-dot"></span>POWER ON</button>
+    <p class="hint">Needs your microphone. Open this page on two phones, pick the same speed on both, and chat.</p>
+  </section>
+
+  <!-- Main terminal -->
+  <section class="term" id="term" hidden>
+    <header class="bar">
+      <div class="brand">
+        <span class="logo">WAVETRX</span>
+        <span class="ver">v0.1 · wasm</span>
+      </div>
+      <label class="speed">
+        <span class="speed-label">BIT/S</span>
+        <select id="speed" aria-label="Transmission speed">
+          <option value="turbo">TURBO 500</option>
+          <option value="fast">FAST 454</option>
+          <option value="default" selected>NORMAL 166</option>
+          <option value="robust">ROBUST 125</option>
+          <option value="slow">SLOW 62</option>
+        </select>
+      </label>
+    </header>
+
+    <div class="panel">
+      <div class="status" id="status" data-state="listen">
+        <span class="led"></span>
+        <span class="status-text" id="status-text">LISTENING</span>
+        <span class="status-meta" id="status-meta"></span>
+      </div>
+      <canvas class="scope" id="scope" aria-hidden="true"></canvas>
+      <div class="lamps" id="lamps">
+        <div class="lamp"><i></i><b>LOW</b><small>1k · 0</small></div>
+        <div class="lamp"><i></i><b>NEXT</b><small>3k</small></div>
+        <div class="lamp"><i></i><b>HIGH</b><small>5k · 1</small></div>
+        <div class="lamp"><i></i><b>START</b><small>7k</small></div>
+        <div class="lamp"><i></i><b>END</b><small>9k</small></div>
+      </div>
+    </div>
+
+    <main class="log" id="log" aria-live="polite"></main>
+
+    <form class="composer" id="composer" autocomplete="off">
+      <span class="prompt" aria-hidden="true">&gt;</span>
+      <input id="msg" type="text" maxlength="140" placeholder="type a message" enterkeyhint="send" aria-label="Message">
+      <button id="send" type="submit">SEND</button>
+    </form>
+  </section>
+
+  <div class="scanlines" aria-hidden="true"></div>
+  <div class="vignette" aria-hidden="true"></div>
+</div>
+<script type="module" src="app.js"></script>
+</body>
+</html>

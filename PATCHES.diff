@@ -1,0 +1,115 @@
+--- syn-chromatic/wavetrx-rs/Cargo.toml	2026-12-08 00:38:45.575157541 +0200
++++ out/Cargo.toml	2026-12-08 00:53:32.260407042 +0200
+@@ -1,6 +1,6 @@
+ [workspace]
+ resolver = "2"
+-members = ["wavetrx", "wavetrx-transmitter", "wavetrx-receiver"]
++members = ["wavetrx", "wavetrx-transmitter", "wavetrx-receiver", "wavetrx-web"]
+ 
+ 
+ [profile.release]
+--- syn-chromatic/wavetrx-rs/wavetrx/Cargo.toml	2026-12-08 00:38:45.575523400 +0200
++++ out/wavetrx/Cargo.toml	2026-12-08 00:53:32.260500835 +0200
+@@ -10,4 +10,10 @@
+ hound = "3.5"
+ rustfft = "6.2"
+ biquad = "0.3"
+-cpal = "0.15"
++cpal = { version = "0.15", optional = true }
++
++[features]
++# `device` = the cpal-based player/recorder used by the desktop binaries.
++# The web build turns it off, because the browser does the audio I/O.
++default = ["device"]
++device = ["dep:cpal"]
+--- syn-chromatic/wavetrx-rs/wavetrx/src/audio/mod.rs	2026-12-08 00:38:45.575589197 +0200
++++ out/wavetrx/src/audio/mod.rs	2026-12-08 00:53:32.260723553 +0200
+@@ -1,6 +1,8 @@
+ pub mod conversions;
+ pub mod filters;
++#[cfg(feature = "device")]
+ pub mod player;
++#[cfg(feature = "device")]
+ pub mod recorder;
+ pub mod spectrum;
+ pub mod types;
+--- syn-chromatic/wavetrx-rs/wavetrx/src/protocol/rx/receiver.rs	2026-12-08 00:38:45.575797966 +0200
++++ out/wavetrx/src/protocol/rx/receiver.rs	2026-12-08 00:53:41.989664051 +0200
+@@ -77,12 +77,13 @@
+         self.buffer.0.append(&mut samples.0);
+     }
+ 
+-    pub fn analyze_buffer(&mut self) {
++    /// Returns the decoded text when a full frame has been received.
++    pub fn analyze_buffer(&mut self) -> Option<String> {
+         let tone_size: usize = self.pulses.tone_size();
+ 
+         if let Some(st_idx) = self.st_idx {
+             if self.buffer.0.len() > (st_idx + tone_size) {
+-                self.read_ahead(st_idx);
++                return self.read_ahead(st_idx);
+             }
+         } else {
+             if self.buffer.0.len() >= (tone_size * 8) {
+@@ -94,6 +95,17 @@
+                 }
+             }
+         }
++        None
++    }
++
++    /// Number of bits received so far in the current frame.
++    pub fn bits_received(&self) -> usize {
++        self.bits.len()
++    }
++
++    /// True while a START has been locked and a frame is being read.
++    pub fn is_locked(&self) -> bool {
++        self.st_idx.is_some()
+     }
+ 
+     pub fn save_buffer(&self, filename: &str) {
+@@ -140,7 +152,7 @@
+         }
+     }
+ 
+-    fn read_ahead(&mut self, mut st_idx: usize) {
++    fn read_ahead(&mut self, mut st_idx: usize) -> Option<String> {
+         let tone_size: usize = self.pulses.tone_size();
+         let gap_size: usize = self.pulses.gap_size();
+         let size_to_next: usize = tone_size + gap_size;
+@@ -154,10 +166,12 @@
+                 RxOutput::End => {
+                     let string: String = bits_to_string(&self.bits);
+                     println!("\n# Decoded Bits: {}\n", string);
+-                    return self.refresh_all_states();
++                    self.refresh_all_states();
++                    return Some(string);
+                 }
+                 RxOutput::Error => {
+-                    return self.refresh_all_states();
++                    self.refresh_all_states();
++                    return None;
+                 }
+                 RxOutput::Undefined => {}
+             }
+@@ -165,6 +179,7 @@
+             st_idx += size_to_next;
+             self.set_st_idx(st_idx);
+         }
++        None
+     }
+ 
+     fn find_start_idx(&mut self) -> Option<usize> {
+--- syn-chromatic/wavetrx-rs/wavetrx/src/utils.rs	2026-12-08 00:38:45.575878457 +0200
++++ out/wavetrx/src/utils.rs	2026-12-08 00:53:41.989739711 +0200
+@@ -59,7 +59,8 @@
+ 
+ pub fn bits_to_string(bits: &Vec<u8>) -> String {
+     let bytes: Vec<u8> = bits_to_bytes(bits);
+-    let string: String = String::from_utf8(bytes).expect("Failed to convert to string");
++    // Lossy: a corrupted byte becomes U+FFFD instead of panicking.
++    let string: String = String::from_utf8_lossy(&bytes).into_owned();
+     string
+ }
+ 
