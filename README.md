@@ -84,10 +84,10 @@ phones, use the GitHub Pages address.
   its tones sit at 1–3 kHz, inside the band that survives. 4 ms tones give
   250 Hz FFT bins, so 500 Hz spacing keeps the same two-bin separation as
   the original plan.
-- On iPhone the page works half-duplex: it closes the microphone before
-  sending, switches the audio session to playback for a full-quality
-  loudspeaker, then reopens the microphone. Safari may ask for microphone
-  permission again; choose Allow for the site to stop that.
+- The line under the display shows the audio context's state when it is not
+  running (for example INTERRUPTED).
+- The microphone stays open the whole time; while the page is sending it just
+  ignores what it hears, plus 0.3 s for echoes.
 - The SPECTRUM view (0–12 kHz) shows what the microphone actually hears, with
   the current tones marked. The line under it shows the microphone's reported
   sample rate and the page's audio clock.

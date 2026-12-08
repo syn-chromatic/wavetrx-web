@@ -83,7 +83,6 @@ async function powerOn() {
     bootLine("LOADING RUST CORE (WASM) ....... OK", "ok");
     await sleep(160);
 
-    if (IS_IOS) setAudioSession("play-and-record");
     state.ctx = makeContext(48000);
     await state.ctx.resume();
     bootLine(`AUDIO CLOCK .................. ${state.ctx.sampleRate} Hz`, "ok");
@@ -99,7 +98,6 @@ async function powerOn() {
       bootLine("MICROPHONE ................... DENIED", "err");
       bootLine("SEND-ONLY MODE");
     }
-    if (IS_IOS) bootLine("IPHONE: HALF-DUPLEX ............ ON", "ok");
     await sleep(160);
 
     state.outGain = state.ctx.createGain();
@@ -118,8 +116,8 @@ async function powerOn() {
     ui.term.hidden = false;
     sys(`LINK READY · ${speedText()}`);
     sys("SAME SPEED ON BOTH PHONES");
-    if (IS_IOS) sys("IPHONE: MIC PAUSES WHILE SENDING");
     setView(state.view);
+    state.ctx.onstatechange = updateDiag;
     setStatus();
     resizeViz();
     requestAnimationFrame(frame);
@@ -138,13 +136,6 @@ function makeContext(rate) {
   } catch (_) {
     return new AC({ latencyHint: "interactive" });
   }
-}
-
-// Safari 16.4+: tells iOS which audio category the page needs.
-function setAudioSession(type) {
-  try {
-    if (navigator.audioSession) navigator.audioSession.type = type;
-  } catch (_) { /* not supported: iOS picks the category itself */ }
 }
 
 /* ------------------------------------------------------------ microphone */
@@ -186,16 +177,6 @@ async function openMic(first = false) {
   state.micRate = settings.sampleRate || null;
   state.micOn = true;
   updateDiag();
-}
-
-function closeMic() {
-  if (state.source) {
-    try { state.source.disconnect(); } catch (_) {}
-  }
-  if (state.stream) state.stream.getTracks().forEach((t) => t.stop());
-  state.source = null;
-  state.stream = null;
-  state.micOn = false;
 }
 
 function micRateText() {
@@ -315,7 +296,7 @@ ui.form.addEventListener("submit", (e) => {
   transmit(value);
 });
 
-async function transmit(message) {
+function transmit(message) {
   let samples;
   try {
     samples = state.tx.encode(message);
@@ -324,6 +305,12 @@ async function transmit(message) {
     return;
   }
   const ctx = state.ctx;
+  const buffer = ctx.createBuffer(1, samples.length, ctx.sampleRate);
+  buffer.copyToChannel(samples, 0);
+  const src = ctx.createBufferSource();
+  src.buffer = buffer;
+  src.connect(state.outGain);
+
   const ms = Math.trunc((samples.length / ctx.sampleRate) * 1000);
   const bytes = new TextEncoder().encode(message);
   const { el, text, bits, prog } = bubble("tx", `TX · ${clock()} · ${bytes.length} B · ${ms} ms`);
@@ -333,51 +320,26 @@ async function transmit(message) {
   dropGhost();
   ui.send.disabled = true;
   ui.send.textContent = "TX…";
-  setStatus();
-
-  // iPhone: close the mic so iOS leaves voice-processing mode and plays
-  // through the loudspeaker at full quality, then reopen it afterwards.
-  const halfDuplex = IS_IOS && state.micOn;
-  if (halfDuplex) {
-    closeMic();
-    setAudioSession("playback");
-    await sleep(150);
-    try { await ctx.resume(); } catch (_) {}
-  }
-
-  const buffer = ctx.createBuffer(1, samples.length, ctx.sampleRate);
-  buffer.copyToChannel(samples, 0);
-  const src = ctx.createBufferSource();
-  src.buffer = buffer;
-  src.connect(state.outGain);
 
   const startAt = ctx.currentTime + 0.06;
   state.txJob = {
     startAt, duration: samples.length / ctx.sampleRate,
     seq: frameSequence(bytes), bitsEl: bits, progEl: prog, lastIdx: -1,
   };
-  src.onended = async () => {
+  src.start(startAt);
+  src.onended = () => {
+    state.transmitting = false;
     state.txJob = null;
     state.txLamp = -1;
-    el.classList.add("done");
-    bits.textContent = lastBits(toBits(message));
-    if (halfDuplex) {
-      setAudioSession("play-and-record");
-      try {
-        await openMic();
-      } catch (err) {
-        console.warn(err);
-        sys("MIC DID NOT REOPEN · TAP SEND TO RETRY");
-      }
-    }
-    state.transmitting = false;
     state.resumeAt = ctx.currentTime + 0.3;
     resetReceiver();
+    el.classList.add("done");
+    bits.textContent = lastBits(toBits(message));
     ui.send.disabled = false;
     ui.send.textContent = "SEND";
     setStatus();
   };
-  src.start(startAt);
+  setStatus();
 }
 
 // Same order as Transmitter::create: START NEXT (bit NEXT)*8n END NEXT.
@@ -398,7 +360,7 @@ function setStatus() {
   let st = "listen", text = "LISTENING", meta = `${bitRate()} BIT/S`;
   if (!state.micOn) { st = "off"; text = state.micDenied ? "SEND ONLY" : "MIC OFF"; }
   if (state.locked && state.bits > 0) { st = "rx"; text = "RECEIVING"; meta = `${state.bits} BITS`; }
-  if (state.transmitting) { st = "tx"; text = "TRANSMITTING"; meta = IS_IOS ? "MIC OFF" : "MIC PAUSED"; }
+  if (state.transmitting) { st = "tx"; text = "TRANSMITTING"; meta = "MIC PAUSED"; }
   ui.status.dataset.state = st;
   if (ui.statusText.textContent !== text) ui.statusText.textContent = text;
   if (ui.statusMeta.textContent !== meta) ui.statusMeta.textContent = meta;
@@ -407,7 +369,8 @@ function setStatus() {
 function updateDiag() {
   if (!state.ctx) return;
   const mic = state.micRate ? khz(state.micRate) : "?";
-  ui.diag.textContent = `MIC ${mic} · CTX ${khz(state.ctx.sampleRate)}`;
+  const st = state.ctx.state === "running" ? "" : ` ${state.ctx.state.toUpperCase()}`;
+  ui.diag.textContent = `MIC ${mic} · CTX ${khz(state.ctx.sampleRate)}${st}`;
 }
 
 function sys(text) {
@@ -559,7 +522,7 @@ function drawSpectrum(analyser) {
   vizCtx.font = `${12 * dpr}px VT323, monospace`;
   vizCtx.textAlign = "center";
   vizCtx.textBaseline = "bottom";
-  const names = ["LOW", "NEXT", "HIGH", "START", "END"];
+  const names = ["L", "N", "H", "S", "E"]; // LOW NEXT HIGH START END
   state.freqs.forEach((f, i) => {
     const x = xOf(f);
     vizCtx.fillStyle = "rgba(141,255,168,.16)";
