@@ -34,7 +34,7 @@ const SPEEDS = {
 };
 const ORDER = ["turbo", "fast", "default", "robust", "slow", "voice"];
 const TIMING = {   // tone and gap in µs, the same table as wavetrx-web/src/lib.rs
-  turbo: [1000, 0], fast: [1000, 100], default: [1000, 2000], robust: [2000, 2000], slow: [4000, 4000], voice: [6000, 2000],
+  turbo: [1000, 0], fast: [1000, 100], default: [1000, 2000], robust: [2000, 2000], slow: [4000, 4000], voice: [12000, 4000],
 };
 const MIC_CONSTRAINTS = {
   audio: {

@@ -32,9 +32,10 @@ fn pulse_lengths(speed: &str) -> (Duration, Duration) {
         ),
         "robust" => (Duration::from_micros(2_000), Duration::from_micros(2_000)),
         "slow" => (Duration::from_micros(4_000), Duration::from_micros(4_000)),
-        // 6 ms tones (was 4 ms) for range: the longer FFT window collects less
-        // noise per bin, about +1.8 dB of margin, at 62 bit/s instead of 83.
-        "voice" => (Duration::from_micros(6_000), Duration::from_micros(2_000)),
+        // 12 ms tones and 4 ms gaps for range: the longer FFT window collects
+        // less noise per bin (about +4.8 dB of margin over the original 4 ms
+        // tones), and the longer gap lets room echo fade. 31 bit/s.
+        "voice" => (Duration::from_micros(12_000), Duration::from_micros(4_000)),
         _ => (FastProfile::PULSE_LENGTH_US, FastProfile::PULSE_GAP_US),
     }
 }
@@ -43,9 +44,9 @@ fn pulse_lengths(speed: &str) -> (Duration, Duration) {
 ///
 /// Every speed uses DefaultProfile's 1-9 kHz plan, except "voice": phones
 /// that put the microphone in voice-processing mode (iPhone Safari) low-pass
-/// the input, so "voice" squeezes the same layout into 1-3 kHz. With 6 ms
-/// tones the FFT bins are 166.7 Hz wide, so the tones are three bins apart
-/// and each sits exactly on a bin (1000 Hz = bin 6, 1500 Hz = bin 9, ...).
+/// the input, so "voice" squeezes the same layout into 1-3 kHz. With 12 ms
+/// tones the FFT bins are 83.3 Hz wide, so the tones are six bins apart and
+/// each sits exactly on a bin (1000 Hz = bin 12, 1500 Hz = bin 18, ...).
 fn frequency_plan(speed: &str) -> [f32; 5] {
     match speed {
         "voice" => [1_000.0, 1_500.0, 2_000.0, 2_500.0, 3_000.0],
