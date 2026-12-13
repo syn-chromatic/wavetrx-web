@@ -674,6 +674,7 @@ function frame(now) {
   // the spectrum keeps its scale and tone lanes even with no signal
   if (state.view === "spec") drawSpectrum(analyser);
   else if (analyser) drawScope(analyser);
+  drawTitle(now);
   for (const b of bubbles) b.draw(now, dt);
   keepBottom();
   if (state.txJob) {
@@ -681,6 +682,46 @@ function frame(now) {
     state.txJob.prog.style.width = `${(p * 100).toFixed(1)}%`;
   }
   requestAnimationFrame(frame);
+}
+
+// The title's glass: the opening page's valve glow behind WaveTrx. Every few
+// seconds the glow replays the power-on flicker; the wave fades and turns deep
+// red with it, while the name itself stays lit.
+const title = { glow: $("tg-glow"), rim: $("tg-rim"), cv: $("tg-wave"), next: 0, at: -1e9 };
+title.g = title.cv.getContext("2d");
+const warm = (a) => [196, 64, 22].map((v, i) => Math.round(v + ([255, 160, 90][i] - v) * a)).join(",");
+
+function drawTitle(now) {
+  let b = 1;
+  if (!reduceMotion) {
+    if (!title.next) title.next = now + 3500 + Math.random() * 3000;
+    if (now >= title.next) { title.at = now; title.next = now + 3500 + Math.random() * 3000; }
+    b = flicker(now - title.at) * (.93 + .07 * Math.sin(now / 450));
+  }
+  const a = Math.max(0, Math.min(1, b));
+  title.glow.style.opacity = a.toFixed(3);
+  title.glow.style.filter = `hue-rotate(${(-12 * (1 - a)).toFixed(1)}deg) saturate(${(1 + .3 * (1 - a)).toFixed(2)})`;
+  title.rim.style.opacity = (a * .35).toFixed(3);
+
+  const cv = title.cv, g = title.g, dpr = Math.min(devicePixelRatio || 1, 2);
+  const w = cv.clientWidth, h = cv.clientHeight;
+  if (!w || !h) return;
+  if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.clearRect(0, 0, w, h);
+  const fade = Math.pow(a, 1.6), c = warm(a);
+  const amp = h * .38 * (reduceMotion ? 1 : .6 + .4 * Math.sin(now / 900));
+  const phase = reduceMotion ? 0 : now / 620;
+  g.lineWidth = 2 + .8 * (1 - a); g.lineCap = "round";
+  g.strokeStyle = `rgba(${c},${(.5 * fade).toFixed(3)})`;
+  g.shadowColor = `rgb(${c})`; g.shadowBlur = 10 * fade;
+  g.beginPath();
+  for (let x = 0; x <= w; x += 1.5) {
+    const y = h / 2 - amp * Math.sin(Math.PI * x / w) * Math.sin(x / w * 3 * Math.PI - phase);
+    if (x) g.lineTo(x, y); else g.moveTo(x, y);
+  }
+  g.stroke();
+  g.shadowBlur = 0;
 }
 
 function drawScope(analyser) {

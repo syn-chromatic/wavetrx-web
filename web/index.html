@@ -43,7 +43,12 @@
   <section class="chat" id="chat" aria-hidden="true">
     <div class="panel panel-head">
       <header class="bar">
-        <h1>WaveTrx</h1>
+        <div class="title-glass">
+          <div class="tg-glow" id="tg-glow"></div>
+          <canvas id="tg-wave" aria-hidden="true"></canvas>
+          <div class="tg-rim" id="tg-rim"></div>
+          <h1><b>W</b>ave<b>T</b>rx</h1>
+        </div>
         <div class="speed">
           <button class="speed-btn" id="speed" type="button" aria-haspopup="listbox" aria-expanded="false"><span class="vh">Speed: </span><span id="speed-label"></span></button>
           <ul class="speed-menu" id="speed-menu" role="listbox" aria-label="Speed" tabindex="-1"></ul>
