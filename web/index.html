@@ -90,6 +90,32 @@
       </form>
     </div>
 
+    <!-- DEV: custom speed editor (temporary) -->
+    <div class="sources dev" id="dev" role="dialog" aria-modal="true" aria-labelledby="dev-title" inert>
+      <h2 id="dev-title">Custom speed</h2>
+      <p class="sub">Dev tool · set the tones, the page checks the FFT bins</p>
+      <div class="dev-grid">
+        <label>Tone <input id="dev-tone" type="number" min="0.5" step="0.5" inputmode="decimal"> ms</label>
+        <label>Gap <input id="dev-gap" type="number" min="0" step="0.5" inputmode="decimal"> ms</label>
+      </div>
+      <div class="dev-tones" id="dev-tones"></div>
+      <div class="dev-grid">
+        <label>From <input id="dev-from" type="number" step="100" inputmode="numeric"> Hz</label>
+        <label>To <input id="dev-to" type="number" step="100" inputmode="numeric"> Hz</label>
+      </div>
+      <div class="dev-actions">
+        <button type="button" id="dev-spread">Spread evenly</button>
+        <button type="button" id="dev-snap">Snap to bins</button>
+        <button type="button" id="dev-auto">Shortest tone</button>
+      </div>
+      <div class="dev-report" id="dev-report" aria-live="polite"></div>
+      <div class="dev-actions main">
+        <button type="button" id="dev-apply" class="primary">Use this speed</button>
+        <button type="button" id="dev-link">Copy link</button>
+        <button type="button" id="dev-close">Close</button>
+      </div>
+    </div>
+
     <!-- Sources: links to both repositories -->
     <div class="scrim" id="scrim"></div>
     <div class="sources" id="sources" role="dialog" aria-modal="true" aria-labelledby="sources-title" inert>

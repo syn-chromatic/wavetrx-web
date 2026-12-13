@@ -30,9 +30,9 @@ const ui = {
 };
 
 const SPEEDS = {
-  turbo: "Turbo", fast: "Fast", default: "Normal", robust: "Robust", slow: "Slow", voice: "Voice",
+  turbo: "Turbo", fast: "Fast", default: "Normal", robust: "Robust", slow: "Slow", voice: "Voice", custom: "Custom",
 };
-const ORDER = ["turbo", "fast", "default", "robust", "slow", "voice"];
+const ORDER = ["turbo", "fast", "default", "robust", "slow", "voice", "custom"];
 const TIMING = {   // tone and gap in µs, the same table as wavetrx-web/src/lib.rs
   turbo: [1000, 0], fast: [1000, 100], default: [1000, 2000], robust: [2000, 2000], slow: [4000, 4000], voice: [12000, 4000],
 };
@@ -59,7 +59,27 @@ const state = {
   view: "spec",
 };
 
-// Every load starts on Voice (the speed is not remembered between visits).
+// DEV: the custom speed (temporary). Five frequencies in Hz as LOW, NEXT,
+// HIGH, START, END, tone and gap in microseconds. Kept between visits and
+// shareable as a link: #custom=tone,gap,low,next,high,start,end
+const CUSTOM_DEFAULT = { tone: 6000, gap: 2000, freqs: [16000, 16500, 17000, 17500, 18000] };
+function parseCustom(text) {
+  const n = String(text).split(",").map(Number);
+  if (n.length !== 7 || n.some((v) => !Number.isFinite(v))) return null;
+  return { tone: Math.round(n[0]), gap: Math.round(n[1]), freqs: n.slice(2) };
+}
+const customText = (c) => [c.tone, c.gap, ...c.freqs.map((f) => +f.toFixed(1))].join(",");
+let customFromLink = false;
+try {
+  const fromHash = location.hash.startsWith("#custom=") ? parseCustom(decodeURIComponent(location.hash.slice(8))) : null;
+  const stored = parseCustom(localStorage.getItem("wavetrx-custom") || "");
+  state.custom = fromHash || stored || { ...CUSTOM_DEFAULT, freqs: [...CUSTOM_DEFAULT.freqs] };
+  if (fromHash) { customFromLink = true; state.speed = "custom"; localStorage.setItem("wavetrx-custom", customText(fromHash)); }
+} catch (_) { state.custom = { ...CUSTOM_DEFAULT, freqs: [...CUSTOM_DEFAULT.freqs] }; }
+const timingOf = (speed) => (speed === "custom" ? [state.custom.tone, state.custom.gap] : TIMING[speed]);
+
+// Every load starts on Voice (the speed is not remembered between visits),
+// unless the page was opened with a custom-speed link.
 try {
   localStorage.removeItem("wavetrx-speed");   // tidy up what older versions saved
   const view = localStorage.getItem("wavetrx-view");
@@ -196,6 +216,7 @@ function openChat() {
   updateDiag();
   if (state.wasm) {
     sys(`Link ready · ${speedText()}`);
+    if (customFromLink) sys("Custom speed from the link · open it on both devices");
     sys("Use the same speed on both devices");
   } else {
     sys("The WaveTrx engine didn’t load. Reload the page to try again.");
@@ -308,9 +329,22 @@ addEventListener("pointerdown", () => {
 
 function buildModem() {
   if (state.tx) state.tx.free();
-  state.timing = Array.from(pulse_timing(state.speed));
-  state.freqs = Array.from(tone_frequencies(state.speed));
-  state.tx = new WebTransmitter(state.ctx.sampleRate, state.speed);
+  if (state.speed === "custom") {
+    const c = state.custom;
+    try {
+      state.tx = WebTransmitter.custom(state.ctx.sampleRate, c.tone, c.gap, Float32Array.from(c.freqs));
+      state.timing = [c.tone, c.gap];
+      state.freqs = [...c.freqs];
+    } catch (err) {
+      sys(`Custom speed rejected: ${err.message || err} · back to Voice`);
+      state.speed = "voice";
+      return buildModem();
+    }
+  } else {
+    state.timing = Array.from(pulse_timing(state.speed));
+    state.freqs = Array.from(tone_frequencies(state.speed));
+    state.tx = new WebTransmitter(state.ctx.sampleRate, state.speed);
+  }
   resetReceiver();
 }
 
@@ -318,13 +352,16 @@ function resetReceiver() {
   if (state.rx) {
     try { state.rx.free(); } catch (_) { /* already gone after a trap */ }
   }
-  state.rx = new WebReceiver(state.ctx.sampleRate, state.speed);
+  const c = state.custom;
+  state.rx = state.speed === "custom"
+    ? WebReceiver.custom(state.ctx.sampleRate, c.tone, c.gap, Float32Array.from(c.freqs))
+    : new WebReceiver(state.ctx.sampleRate, state.speed);
   state.locked = false;
   state.bits = 0;
 }
 
 function bitRate(speed = state.speed) {
-  const [tone, gap] = TIMING[speed];
+  const [tone, gap] = timingOf(speed);
   return Math.trunc(1e6 / (2 * (tone + gap)));
 }
 function speedText(speed = state.speed) {
@@ -340,7 +377,8 @@ let menuActive = 0;
 function renderSpeedMenu() {
   ui.speedLabel.textContent = speedText();
   ui.speedMenu.innerHTML = ORDER.map((k) =>
-    `<li role="option" id="sp-${k}" data-k="${k}" aria-selected="${k === state.speed}">${speedText(k)}</li>`).join("");
+    `<li role="option" id="sp-${k}" data-k="${k}" aria-selected="${k === state.speed}">${speedText(k)}</li>`).join("") +
+    `<li role="option" id="sp-edit" data-k="edit" class="edit" aria-selected="false">Edit custom speed…</li>`;
   [...ui.speedMenu.children].forEach((li, i) => {
     li.addEventListener("click", () => pickSpeed(li.dataset.k));
     li.addEventListener("mousemove", () => markActive(i));
@@ -365,6 +403,7 @@ function closeMenu(refocus) {
   if (refocus) ui.speed.focus();
 }
 function pickSpeed(k) {
+  if (k === "edit") { closeMenu(false); openDev(); return; }
   closeMenu(true);
   if (k === state.speed || state.transmitting) return;
   state.speed = k;
@@ -759,10 +798,13 @@ function drawScope(analyser) {
 
 // The display covers the current speed's tones (0 Hz to 1.5x the highest),
 // so the tones spread across its width.
-function specMaxHz() {
-  return Math.min(Math.max(...state.freqs) * 1.5, state.ctx.sampleRate / 2);
+// The display covers the band the current tones use, with some room on both
+// sides (Voice: 0 to 4 kHz; a 16-18 kHz custom speed: 15 to 19 kHz).
+function specRange() {
+  const lo0 = Math.min(...state.freqs), hi0 = Math.max(...state.freqs);
+  const pad = Math.max((hi0 - lo0) * .5, 500);
+  return [Math.max(0, lo0 - pad), Math.min(hi0 + pad, state.ctx.sampleRate / 2)];
 }
-// kHz labels every `major` Hz (3 to 7 of them), notches every half of that
 function specStep(maxHz) {
   for (const step of [500, 1000, 2000, 5000]) if (maxHz / step <= 7) return step;
   return 10000;
@@ -774,14 +816,14 @@ function drawSpectrum(analyser) {
   const w = ui.viz.width / dpr, h = ui.viz.height / dpr;
   vctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-  const maxHz = specMaxHz();
-  const xOf = (hz) => (hz / maxHz) * w;
+  const [lo, hi] = specRange();
+  const xOf = (hz) => ((hz - lo) / (hi - lo)) * w;
   const top = 18, base = h - 18;
   const minDb = -110, maxDb = -10;
   const yOf = (db) => base - clamp((db - minDb) / (maxDb - minDb)) * (base - top);
 
   // one lane per tone, as wide as the band the receiver listens to
-  const lane = Math.max(4, xOf(1e6 / TIMING[state.speed][0]));
+  const lane = Math.max(4, xOf(lo + 1e6 / state.timing[0]));
   vctx.textAlign = "center";
   vctx.textBaseline = "alphabetic";
   "LNHSE".split("").forEach((c, i) => {
@@ -797,14 +839,14 @@ function drawSpectrum(analyser) {
   });
 
   // the spectrum itself
-  if (analyser) drawTrace(analyser, maxHz, xOf, yOf, base);
+  if (analyser) drawTrace(analyser, lo, hi, xOf, yOf, base);
 
   // kHz scale: notches along the bottom edge, numbers on the big ones
   vctx.fillStyle = "#ffffff18";
   vctx.fillRect(0, base, w, 1);
-  const major = specStep(maxHz), minor = major / 2;
+  const major = specStep(hi - lo), minor = major / 2;
   vctx.font = FONT(9, 400);
-  for (let hz = minor; hz < maxHz; hz += minor) {
+  for (let hz = Math.ceil(lo / minor + 1e-9) * minor; hz < hi; hz += minor) {
     const x = xOf(hz), big = hz % major === 0;
     vctx.fillStyle = "#a99f8a";
     vctx.fillRect(x - .5, base, 1, big ? 6 : 3);
@@ -812,15 +854,16 @@ function drawSpectrum(analyser) {
   }
 }
 
-function drawTrace(analyser, maxHz, xOf, yOf, base) {
+function drawTrace(analyser, lo, hi, xOf, yOf, base) {
   if (freqData.length !== analyser.frequencyBinCount) freqData = new Float32Array(analyser.frequencyBinCount);
   analyser.getFloatFrequencyData(freqData);
   const binHz = state.ctx.sampleRate / 2 / freqData.length;
-  const lastBin = Math.min(freqData.length - 1, Math.ceil(maxHz / binHz));
+  const firstBin = Math.max(0, Math.floor(lo / binHz));
+  const lastBin = Math.min(freqData.length - 1, Math.ceil(hi / binHz));
   vctx.beginPath();
-  for (let b = 0; b <= lastBin; b++) {
+  for (let b = firstBin; b <= lastBin; b++) {
     const x = xOf(b * binHz), y = yOf(freqData[b]);
-    if (b) vctx.lineTo(x, y); else vctx.moveTo(x, y);
+    if (b > firstBin) vctx.lineTo(x, y); else vctx.moveTo(x, y);
   }
   vctx.lineWidth = 1.4;
   vctx.strokeStyle = "#ff8a3d";
@@ -829,11 +872,171 @@ function drawTrace(analyser, maxHz, xOf, yOf, base) {
   vctx.stroke();
   vctx.shadowBlur = 0;
   vctx.lineTo(xOf(lastBin * binHz), base);
-  vctx.lineTo(0, base);
+  vctx.lineTo(xOf(firstBin * binHz), base);
   vctx.closePath();
   vctx.fillStyle = "#ff8a3d24";
   vctx.fill();
 }
+
+/* ------------------------------------------------------------ DEV: custom speed editor (temporary) */
+
+const dev = {
+  el: $("dev"), tone: $("dev-tone"), gap: $("dev-gap"), tones: $("dev-tones"),
+  from: $("dev-from"), to: $("dev-to"), report: $("dev-report"), link: $("dev-link"),
+};
+const DEV_NAMES = ["LOW", "NEXT", "HIGH", "START", "END"];
+dev.tones.innerHTML = DEV_NAMES.map((n, i) =>
+  `<div class="dev-row"><b>${n}</b><input type="number" step="10" inputmode="decimal" data-i="${i}" aria-label="${n} in Hz"><span id="dev-bin-${i}"></span></div>`).join("");
+const devInputs = [...dev.tones.querySelectorAll("input")];
+const devRate = () => (state.ctx ? state.ctx.sampleRate : 48000);
+const esc = (t) => String(t).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
+
+function devRead() {
+  return {
+    tone: Math.round(parseFloat(dev.tone.value) * 1000),
+    gap: Math.round(parseFloat(dev.gap.value) * 1000),
+    freqs: devInputs.map((i) => parseFloat(i.value)),
+  };
+}
+function devFill(c) {
+  dev.tone.value = c.tone / 1000;
+  dev.gap.value = c.gap / 1000;
+  devInputs.forEach((inp, i) => { inp.value = +c.freqs[i].toFixed(1); });
+  dev.from.value = Math.round(Math.min(...c.freqs));
+  dev.to.value = Math.round(Math.max(...c.freqs));
+  devAnalyse();
+}
+
+// Works out the FFT the receiver will use for these settings: the window is
+// one tone long, so the bins are (sample rate / samples per tone) Hz wide.
+// Reports where each tone falls, how far apart the closest two are, and
+// anything that will not work.
+function devAnalyse() {
+  const c = devRead(), sr = devRate(), out = [];
+  const valid = Number.isFinite(c.tone) && c.tone >= 500 && Number.isFinite(c.gap) && c.gap >= 0 && c.freqs.every((f) => Number.isFinite(f) && f > 0);
+  if (!valid) {
+    dev.report.innerHTML = `<span class="bad">Fill in a tone of at least 0.5 ms, a gap of 0 or more, and five frequencies above 0 Hz.</span>`;
+    devInputs.forEach((_, i) => { $(`dev-bin-${i}`).textContent = ""; });
+    return { ok: false };
+  }
+  const n = Math.floor((sr * c.tone) / 1e6);          // samples per tone, as the library sizes it
+  const bin = sr / n;
+  const ks = c.freqs.map((f) => Math.trunc(0.5 + (n * f) / sr));   // the library's bin choice
+  let ok = true;
+  c.freqs.forEach((f, i) => {
+    const off = f / bin - ks[i];
+    const loss = off ? 20 * Math.log10(Math.abs(Math.sin(Math.PI * off) / (Math.PI * off))) : 0;
+    const span = $(`dev-bin-${i}`);
+    span.textContent = `bin ${ks[i]} · ${off >= 0 ? "+" : ""}${Math.round(off * 100)}%${loss < -0.5 ? ` · ${loss.toFixed(1)} dB` : ""}`;
+    span.className = loss < -1.5 || f >= sr / 2 ? "bad" : "";
+  });
+  out.push(`${sr} Hz · tone = ${n} samples`);
+  out.push(`bin width ${bin.toFixed(1)} Hz`);
+  let close = { d: Infinity };
+  for (let a = 0; a < 5; a++) for (let b = a + 1; b < 5; b++) {
+    const d = Math.abs(ks[a] - ks[b]);
+    if (d < close.d) close = { d, a, b, hz: Math.abs(c.freqs[a] - c.freqs[b]) };
+  }
+  const pair = `${DEV_NAMES[close.a]} and ${DEV_NAMES[close.b]}`;
+  if (close.d === 0) { ok = false; out.push(`<span class="bad">${pair} fall in the same bin: they can't be told apart</span>`); }
+  else if (close.d < 2) { ok = false; out.push(`<span class="bad">${pair}: ${close.d} bin apart, they will leak into each other</span>`); }
+  else if (close.d < 3) out.push(`<span class="warn">${pair}: ${close.d} bins apart (3+ is safer)</span>`);
+  else out.push(`closest: ${pair}, ${close.d} bins apart`);
+  const top = Math.max(...c.freqs);
+  if (top >= sr / 2) { ok = false; out.push(`<span class="bad">${Math.round(top)} Hz is above half the sample rate (${sr / 2} Hz)</span>`); }
+  else if (state.micRate && top >= state.micRate / 2) out.push(`<span class="bad">this mic runs at ${khzLabel(state.micRate)}: it can't hear above ${khzLabel(state.micRate / 2)}</span>`);
+  else if (top > 19000) out.push(`<span class="warn">most phone speakers and mics are weak above ~19 kHz</span>`);
+  const pulse = c.tone + c.gap, hello = ((16 * 5 + 4) * pulse + 8 * c.gap) / 1e6;
+  out.push(`${Math.trunc(1e6 / (2 * pulse))} bit/s · "hello" takes ${hello.toFixed(1)} s`);
+  dev.report.innerHTML = out.join("\n");
+  return { ok, n, bin, ks, close };
+}
+
+function devSpread() {
+  const a = parseFloat(dev.from.value), b = parseFloat(dev.to.value);
+  if (!Number.isFinite(a) || !Number.isFinite(b) || a <= 0 || b <= a) {
+    dev.report.innerHTML = `<span class="bad">Set From below To (in Hz) to spread the tones.</span>`;
+    return;
+  }
+  devInputs.forEach((inp, i) => { inp.value = +(a + ((b - a) * i) / 4).toFixed(1); });
+  devAnalyse();
+}
+// moves every tone to the centre of its nearest bin, where the FFT reads it fully
+function devSnap() {
+  const c = devRead(), sr = devRate(), n = Math.floor((sr * c.tone) / 1e6), bin = sr / n;
+  if (!(n > 0)) return devAnalyse();
+  devInputs.forEach((inp, i) => {
+    const f = c.freqs[i];
+    if (Number.isFinite(f)) inp.value = +(Math.max(1, Math.round(f / bin)) * bin).toFixed(1);
+  });
+  devAnalyse();
+}
+// the shortest tone (in 0.5 ms steps) that puts the closest two tones 3 bins apart, then snaps
+function devAuto() {
+  const c = devRead();
+  if (!c.freqs.every(Number.isFinite)) return devAnalyse();
+  let dmin = Infinity;
+  for (let a = 0; a < 5; a++) for (let b = a + 1; b < 5; b++) dmin = Math.min(dmin, Math.abs(c.freqs[a] - c.freqs[b]));
+  if (!(dmin > 0)) { dev.report.innerHTML = `<span class="bad">Two tones have the same frequency.</span>`; return; }
+  dev.tone.value = Math.max(0.5, Math.ceil((3 / dmin) * 1000 * 2) / 2);
+  devSnap();
+}
+function devLink(c) {
+  return `${location.origin}${location.pathname}#custom=${customText(c)}`;
+}
+
+function openDev() {
+  closeSources();
+  devFill(state.custom);
+  ui.scrim.classList.add("open");
+  dev.el.classList.add("open");
+  dev.el.inert = false;
+  dev.tone.focus({ preventScroll: true });
+}
+function closeDev() {
+  if (!dev.el.classList.contains("open")) return;
+  ui.scrim.classList.remove("open");
+  dev.el.classList.remove("open");
+  dev.el.inert = true;
+}
+function devApply() {
+  const r = devAnalyse();
+  if (!r.ok) return;
+  const c = devRead();
+  if (state.transmitting) { dev.report.innerHTML += `\n<span class="warn">wait until sending is done</span>`; return; }
+  state.custom = c;
+  try { localStorage.setItem("wavetrx-custom", customText(c)); } catch (_) {}
+  history.replaceState(null, "", `#custom=${customText(c)}`);
+  closeDev();
+  renderSpeedMenu();
+  if (state.speed === "custom") {
+    buildModem();
+    dropIncoming();
+    ui.speedLabel.textContent = speedText();
+    sys(`Custom speed updated · ${speedText()}`);
+    setStatus();
+  } else {
+    pickSpeed("custom");
+  }
+}
+dev.el.addEventListener("input", (e) => { if (e.target.matches("#dev-tone, #dev-gap, .dev-row input")) devAnalyse(); });
+$("dev-spread").addEventListener("click", devSpread);
+$("dev-snap").addEventListener("click", devSnap);
+$("dev-auto").addEventListener("click", devAuto);
+$("dev-apply").addEventListener("click", devApply);
+$("dev-close").addEventListener("click", closeDev);
+dev.link.addEventListener("click", async () => {
+  const url = devLink(devRead());
+  try {
+    await navigator.clipboard.writeText(url);
+    dev.link.textContent = "Copied";
+    setTimeout(() => { dev.link.textContent = "Copy link"; }, 1500);
+  } catch (_) {
+    dev.report.innerHTML += `\n<span class="warn">copy this link:</span>\n${esc(url)}`;
+  }
+});
+document.addEventListener("click", (e) => { if (!e.target.closest("#dev, .speed")) closeDev(); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeDev(); });
 
 /* ------------------------------------------------------------ sources */
 

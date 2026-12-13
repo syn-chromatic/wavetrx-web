@@ -61,11 +61,45 @@ fn frequency_plan(speed: &str) -> [f32; 5] {
 }
 
 fn make_profile(speed: &str) -> Profile {
-    let [low, next, high, start, end] = frequency_plan(speed);
+    let (tone, gap) = pulse_lengths(speed);
+    profile_from(frequency_plan(speed), tone, gap)
+}
+
+fn profile_from(freqs: [f32; 5], tone: Duration, gap: Duration) -> Profile {
+    let [low, next, high, start, end] = freqs;
     let markers = Markers::new(start, end, next);
     let bits = Bits::new(high, low);
-    let (tone, gap) = pulse_lengths(speed);
     Profile::new(markers, bits, Pulses::new(tone, gap))
+}
+
+/// DEV: checks a custom setup from the page (five frequencies in Hz as
+/// LOW, NEXT, HIGH, START, END, and tone/gap lengths in microseconds).
+fn custom_plan(
+    sample_rate: u32,
+    tone_us: u32,
+    gap_us: u32,
+    freqs: &[f32],
+) -> Result<([f32; 5], Duration, Duration), JsError> {
+    if freqs.len() != 5 {
+        return Err(JsError::new(
+            "need five frequencies: LOW, NEXT, HIGH, START, END",
+        ));
+    }
+    let nyquist = sample_rate as f32 / 2.0;
+    if freqs.iter().any(|f| !(*f > 0.0 && *f < nyquist)) {
+        return Err(JsError::new(
+            "every frequency must be above 0 Hz and below half the sample rate",
+        ));
+    }
+    if tone_us < 500 {
+        return Err(JsError::new("tone must be at least 0.5 ms"));
+    }
+    let plan = [freqs[0], freqs[1], freqs[2], freqs[3], freqs[4]];
+    Ok((
+        plan,
+        Duration::from_micros(tone_us as u64),
+        Duration::from_micros(gap_us as u64),
+    ))
 }
 
 fn make_spec(sample_rate: u32) -> AudioSpec {
@@ -106,6 +140,21 @@ impl WebTransmitter {
         }
     }
 
+    /// DEV: a transmitter for a custom setup (see `custom_plan`).
+    pub fn custom(
+        sample_rate: u32,
+        tone_us: u32,
+        gap_us: u32,
+        freqs: Vec<f32>,
+    ) -> Result<WebTransmitter, JsError> {
+        let (plan, tone, gap) = custom_plan(sample_rate, tone_us, gap_us, &freqs)?;
+        let profile = profile_from(plan, tone, gap);
+        let spec = make_spec(sample_rate);
+        Ok(WebTransmitter {
+            tx: Transmitter::new(&profile, &spec),
+        })
+    }
+
     /// Text -> UTF-8 bytes -> one WaveTrx frame of f32 samples.
     pub fn encode(&self, text: &str) -> Result<Vec<f32>, JsError> {
         self.tx
@@ -137,6 +186,26 @@ impl WebReceiver {
             freqs: frequency_plan(speed),
             levels: vec![-120.0; 5],
         }
+    }
+
+    /// DEV: a receiver for a custom setup (see `custom_plan`).
+    pub fn custom(
+        sample_rate: u32,
+        tone_us: u32,
+        gap_us: u32,
+        freqs: Vec<f32>,
+    ) -> Result<WebReceiver, JsError> {
+        let (plan, tone, gap) = custom_plan(sample_rate, tone_us, gap_us, &freqs)?;
+        let profile = profile_from(plan, tone, gap);
+        let spec = make_spec(sample_rate);
+        let pulses: SizedPulses = profile.pulses.into_sized(&spec);
+        Ok(WebReceiver {
+            rx: Receiver::new(profile, spec),
+            magnitude: FourierMagnitude::new(&pulses, &spec),
+            tone_size: pulses.tone_size(),
+            freqs: plan,
+            levels: vec![-120.0; 5],
+        })
     }
 
     /// Feed one chunk of microphone samples. Returns decoded text when a
