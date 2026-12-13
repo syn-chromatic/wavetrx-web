@@ -157,7 +157,7 @@ function openChat() {
   updateDiag();
   if (state.wasm) {
     sys(`Link ready · ${speedText()}`);
-    sys("Use the same speed on both phones");
+    sys("Use the same speed on both devices");
   } else {
     sys("The WaveTrx engine didn’t load. Reload the page to try again.");
     ui.send.disabled = true;
