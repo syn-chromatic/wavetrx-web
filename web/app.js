@@ -5,30 +5,31 @@ import init, {
   WebReceiver,
   pulse_timing,
   tone_frequencies,
-  db_threshold,
 } from "./pkg/wavetrx_web.js";
 
 const $ = (id) => document.getElementById(id);
 const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
-
-// iPhone/iPad (iPadOS reports itself as a Mac with touch).
-const IS_IOS = /iPad|iPhone|iPod/.test(navigator.userAgent) ||
-  (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+const clamp = (v) => Math.max(0, Math.min(1, v));
+const seg = (t, a, b) => clamp((t - a) / (b - a));
+const inOut = (t) => (t < .5 ? 4 * t ** 3 : 1 - (-2 * t + 2) ** 3 / 2);
+const noise = (x) => { const s = Math.sin(x * 127.1) * 43758.5453; return s - Math.floor(s); };
 
 const ui = {
-  boot: $("boot"), bootlog: $("bootlog"), power: $("power"),
-  term: $("term"), speed: $("speed"), status: $("status"),
-  statusText: $("status-text"), statusMeta: $("status-meta"),
-  viz: $("viz"), vizTabs: [...document.querySelectorAll(".viz-tab")],
-  diag: $("diag"),
-  lamps: [...document.querySelectorAll(".lamp")],
+  app: $("app"), boot: $("boot"), power: $("power"), port: $("port"),
+  glow: $("glow"), rim: $("rim"), led: $("led"), trace: $("trace"),
+  chat: $("chat"), speed: $("speed"), speedLabel: $("speed-label"), speedMenu: $("speed-menu"),
+  state: $("state"), stateText: $("state-text"),
+  viz: $("viz"), diag: $("diag"), seg: $("seg"), trk: $("trk"),
   log: $("log"), form: $("composer"), input: $("msg"), send: $("send"),
 };
 
-const SPEED_LABEL = {
-  turbo: "TURBO", fast: "FAST", default: "NORMAL", robust: "ROBUST", slow: "SLOW", voice: "VOICE",
+const SPEEDS = {
+  turbo: "Turbo", fast: "Fast", default: "Normal", robust: "Robust", slow: "Slow", voice: "Voice",
 };
-const LAMP = { LOW: 0, NEXT: 1, HIGH: 2, START: 3, END: 4 };
+const ORDER = ["turbo", "fast", "default", "robust", "slow", "voice"];
+const TIMING = {   // tone and gap in µs, the same table as wavetrx-web/src/lib.rs
+  turbo: [1000, 0], fast: [1000, 100], default: [1000, 2000], robust: [2000, 2000], slow: [4000, 4000], voice: [4000, 2000],
+};
 const MIC_CONSTRAINTS = {
   audio: {
     // Phone voice processing would smear or remove the tones.
@@ -40,91 +41,132 @@ const MIC_CONSTRAINTS = {
 };
 
 const state = {
+  wasm: false, wasmError: null, started: false, opened: false,
   ctx: null, tap: null, workletReady: false,
   stream: null, source: null, micRate: null,
   micAnalyser: null, outAnalyser: null, outGain: null,
-  tx: null, rx: null, speed: "default", timing: [1000, 2000], freqs: [1000, 3000, 5000, 7000, 9000],
+  tx: null, rx: null, speed: "voice", timing: [1000, 2000], freqs: [1000, 3000, 5000, 7000, 9000],
   micOn: false, micDenied: false, transmitting: false, resumeAt: 0,
-  levels: [-120, -120, -120, -120, -120], lampGlow: [0, 0, 0, 0, 0], txLamp: -1,
-  locked: false, bits: 0, ghost: null, txJob: null, threshold: 8,
-  view: "spectrum",
+  levels: [-120, -120, -120, -120, -120], lastChunk: 0,
+  locked: false, bits: 0, incoming: null, txJob: null,
+  view: "spec",
 };
-
-/* ------------------------------------------------------------ boot */
-
-function bootLine(text, cls = "") {
-  const div = document.createElement("div");
-  div.textContent = text;
-  if (cls) div.className = cls;
-  ui.bootlog.appendChild(div);
-  return div;
-}
-const sleep = (ms) => new Promise((r) => setTimeout(r, reduceMotion ? 0 : ms));
 
 try {
   const saved = localStorage.getItem("wavetrx-speed");
-  if (saved && SPEED_LABEL[saved]) state.speed = saved;
-  else if (IS_IOS) state.speed = "voice";
+  if (saved && SPEEDS[saved]) state.speed = saved;
   const view = localStorage.getItem("wavetrx-view");
-  if (view === "scope" || view === "spectrum") state.view = view;
+  if (view === "spec" || view === "scope") state.view = view;
 } catch (_) { /* storage can be blocked: keep the defaults */ }
-ui.speed.value = state.speed;
 
-ui.power.addEventListener("click", powerOn, { once: true });
+/* ------------------------------------------------------------ loading */
 
-async function powerOn() {
-  ui.power.disabled = true;
-  ui.power.hidden = true;
-  try {
-    bootLine("WAVETRX ACOUSTIC MODEM ......... v0.2");
-    await sleep(180);
-    await init();
-    state.threshold = db_threshold();
-    bootLine("LOADING RUST CORE (WASM) ....... OK", "ok");
-    await sleep(160);
+// Load the Rust engine straight away, so sliding the switch can start audio
+// at once (phones only allow audio and the microphone inside that tap).
+const ready = init()
+  .then(() => { state.wasm = true; })
+  .catch((err) => { console.error(err); state.wasmError = err; })
+  .finally(() => { ui.power.disabled = false; });
 
-    state.ctx = makeContext(48000);
-    await state.ctx.resume();
-    bootLine(`AUDIO CLOCK .................. ${state.ctx.sampleRate} Hz`, "ok");
-    await sleep(160);
+/* ------------------------------------------------------------ power on */
 
-    bootLine("REQUESTING MICROPHONE ........");
-    try {
-      await openMic(true);
-      bootLine(`MICROPHONE ................... ${micRateText()}`, "ok");
-    } catch (err) {
-      console.warn(err);
-      state.micDenied = true;
-      bootLine("MICROPHONE ................... DENIED", "err");
-      bootLine("SEND-ONLY MODE");
-    }
-    await sleep(160);
+const T_FLICKER = [[0, 0], [80, 0], [110, .6], [170, .12], [260, .85], [320, .3], [430, .95], [480, .55], [600, 1], [700, 1]];
+const T_TRACE = [800, 1750];
+const T_OPEN = 2000;
+const boot = { start: 0, raf: 0, phase: 0 };
 
-    state.outGain = state.ctx.createGain();
-    state.outGain.gain.value = 0.9;
-    state.outAnalyser = state.ctx.createAnalyser();
-    state.outAnalyser.fftSize = 4096;
-    state.outAnalyser.smoothingTimeConstant = 0.5;
-    state.outGain.connect(state.ctx.destination);
-    state.outGain.connect(state.outAnalyser);
+ui.power.addEventListener("click", powerOn);
 
-    buildModem();
-    bootLine(`TONES ${state.freqs.map(khz).join(" ")} ...... OK`, "ok");
-    await sleep(380);
+function powerOn() {
+  if (state.started) return;
+  state.started = true;
+  ui.boot.classList.add("on");
+  ui.power.setAttribute("aria-pressed", "true");
 
-    ui.boot.hidden = true;
-    ui.term.hidden = false;
-    sys(`LINK READY · ${speedText()}`);
-    sys("SAME SPEED ON BOTH PHONES");
-    setView(state.view);
-    state.ctx.onstatechange = updateDiag;
-    setStatus();
-    resizeViz();
-    requestAnimationFrame(frame);
-  } catch (err) {
-    console.error(err);
-    bootLine(`BOOT FAILED: ${err && err.message ? err.message : err}`, "err");
+  // Both of these must start inside the tap.
+  state.ctx = makeContext(48000);
+  state.ctx.resume().catch(() => {});
+  const mic = openMic(true).catch((err) => { console.warn(err); state.micDenied = true; });
+
+  boot.start = performance.now();
+  boot.raf = requestAnimationFrame(bootFrame);
+  const shown = new Promise((r) => setTimeout(r, reduceMotion ? 150 : T_OPEN));
+  Promise.all([mic, ready, shown]).then(openChat);
+}
+
+function flicker(t) {
+  if (reduceMotion) return t > 80 ? 1 : 0;
+  for (let i = 1; i < T_FLICKER.length; i++) {
+    const [t1, v1] = T_FLICKER[i], [t0, v0] = T_FLICKER[i - 1];
+    if (t <= t1) return v0 + (v1 - v0) * ((t - t0) / (t1 - t0));
   }
+  return 1;
+}
+
+function bootFrame(now) {
+  const t = now - boot.start;
+  let b = flicker(t);
+  if (t > 700 && !reduceMotion) b *= .93 + .07 * Math.sin((t - 700) / 450);   // slow breathing
+  ui.glow.style.opacity = b;
+  ui.rim.style.opacity = b * .35;
+  ui.led.style.opacity = b;
+
+  const c = ui.trace, g = c.getContext("2d");
+  const dpr = Math.min(devicePixelRatio || 1, 2), w = c.clientWidth, h = c.clientHeight;
+  if (c.width !== Math.round(w * dpr)) { c.width = Math.round(w * dpr); c.height = Math.round(h * dpr); }
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.clearRect(0, 0, w, h);
+  boot.phase += .065;
+  const reveal = reduceMotion ? 1 : inOut(seg(t, T_TRACE[0], T_TRACE[1]));
+  if (reveal > 0) {
+    const A = h * .24, end = w * reveal;
+    g.lineWidth = 2.6; g.strokeStyle = "#ff8a3d"; g.shadowColor = "#ff8a3d"; g.shadowBlur = 10;
+    g.beginPath();
+    let lx = 0, ly = h / 2;
+    for (let x = 0; x <= end; x += 1.5) {
+      const y = h / 2 - A * Math.sin(Math.PI * x / w) * Math.sin((x / w) * 8 * Math.PI - boot.phase);
+      if (x === 0) g.moveTo(x, y); else g.lineTo(x, y);
+      lx = x; ly = y;
+    }
+    g.stroke();
+    if (reveal < 1) { g.fillStyle = "#ffe3c8"; g.shadowBlur = 16; g.beginPath(); g.arc(lx, ly, 3.5, 0, 7); g.fill(); }
+  }
+  if (!state.opened || now - state.openedAt < 900) boot.raf = requestAnimationFrame(bootFrame);
+}
+
+function openChat() {
+  if (!state.ctx) return;
+  if (state.wasm) {
+    setupOutput();
+    buildModem();
+  }
+  // the chat opens out of the round window
+  const a = ui.app.getBoundingClientRect(), p = ui.port.getBoundingClientRect();
+  ui.chat.style.setProperty("--ix", `${p.left - a.left + p.width / 2}px`);
+  ui.chat.style.setProperty("--iy", `${p.top - a.top + p.height / 2}px`);
+  ui.chat.classList.add("open");
+  ui.chat.setAttribute("aria-hidden", "false");
+  ui.boot.setAttribute("aria-hidden", "true");
+  state.opened = true;
+  state.openedAt = performance.now();
+  setTimeout(() => { ui.boot.hidden = true; }, 900);
+
+  renderSpeedMenu();
+  setView(state.view);
+  state.ctx.onstatechange = updateDiag;
+  updateDiag();
+  if (state.wasm) {
+    sys(`Link ready · ${speedText()}`);
+    sys("Use the same speed on both phones");
+  } else {
+    sys("The WaveTrx engine didn’t load. Reload the page to try again.");
+    ui.send.disabled = true;
+    ui.speed.disabled = true;
+  }
+  if (state.micDenied) sys("Microphone blocked · sending only");
+  setStatus();
+  resizeViz();
+  requestAnimationFrame(frame);
 }
 
 function makeContext(rate) {
@@ -136,6 +178,16 @@ function makeContext(rate) {
   } catch (_) {
     return new AC({ latencyHint: "interactive" });
   }
+}
+
+function setupOutput() {
+  state.outGain = state.ctx.createGain();
+  state.outGain.gain.value = 0.9;
+  state.outAnalyser = state.ctx.createAnalyser();
+  state.outAnalyser.fftSize = 4096;
+  state.outAnalyser.smoothingTimeConstant = 0.5;
+  state.outGain.connect(state.ctx.destination);
+  state.outGain.connect(state.outAnalyser);
 }
 
 /* ------------------------------------------------------------ microphone */
@@ -179,10 +231,6 @@ async function openMic(first = false) {
   updateDiag();
 }
 
-function micRateText() {
-  return state.micRate ? `${state.micRate} Hz` : "OK (RATE HIDDEN)";
-}
-
 /* ------------------------------------------------------------ modem */
 
 function buildModem() {
@@ -191,8 +239,6 @@ function buildModem() {
   state.freqs = Array.from(tone_frequencies(state.speed));
   state.tx = new WebTransmitter(state.ctx.sampleRate, state.speed);
   resetReceiver();
-  updateLampLabels();
-  updateDiag();
 }
 
 function resetReceiver() {
@@ -204,34 +250,79 @@ function resetReceiver() {
   state.bits = 0;
 }
 
-function khz(f) {
-  return `${Math.trunc(f / 100) / 10}k`.replace(".0k", "k");
-}
-
-function updateLampLabels() {
-  const extra = ["0", "", "1", "", ""];
-  ui.lamps.forEach((lamp, i) => {
-    lamp.querySelector("small").textContent = khz(state.freqs[i]) + (extra[i] ? ` · ${extra[i]}` : "");
-  });
-}
-
-function bitRate() {
-  const [tone, gap] = state.timing;
+function bitRate(speed = state.speed) {
+  const [tone, gap] = TIMING[speed];
   return Math.trunc(1e6 / (2 * (tone + gap)));
 }
-function speedText() {
-  return `${SPEED_LABEL[state.speed]} · ${bitRate()} BIT/S`;
+function speedText(speed = state.speed) {
+  return `${SPEEDS[speed]} · ${bitRate(speed)} bit/s`;
+}
+function khzLabel(hz) {
+  return `${Math.trunc(hz / 100) / 10} kHz`;
 }
 
-ui.speed.addEventListener("change", () => {
-  if (state.transmitting) { ui.speed.value = state.speed; return; }
-  state.speed = ui.speed.value;
-  try { localStorage.setItem("wavetrx-speed", state.speed); } catch (_) {}
+/* ------------------------------------------------------------ speed menu */
+
+let menuActive = 0;
+function renderSpeedMenu() {
+  ui.speedLabel.textContent = speedText();
+  ui.speedMenu.innerHTML = ORDER.map((k) =>
+    `<li role="option" id="sp-${k}" data-k="${k}" aria-selected="${k === state.speed}">${speedText(k)}</li>`).join("");
+  [...ui.speedMenu.children].forEach((li, i) => {
+    li.addEventListener("click", () => pickSpeed(li.dataset.k));
+    li.addEventListener("mousemove", () => markActive(i));
+  });
+}
+function markActive(i) {
+  const items = [...ui.speedMenu.children];
+  menuActive = (i + items.length) % items.length;
+  items.forEach((li, j) => li.classList.toggle("active", j === menuActive));
+  ui.speedMenu.setAttribute("aria-activedescendant", items[menuActive].id);
+}
+function openMenu() {
+  ui.speedMenu.classList.add("open");
+  ui.speed.setAttribute("aria-expanded", "true");
+  markActive(ORDER.indexOf(state.speed));
+  ui.speedMenu.focus();
+}
+function closeMenu(refocus) {
+  ui.speedMenu.classList.remove("open");
+  ui.speed.setAttribute("aria-expanded", "false");
+  [...ui.speedMenu.children].forEach((li) => li.classList.remove("active"));
+  if (refocus) ui.speed.focus();
+}
+function pickSpeed(k) {
+  closeMenu(true);
+  if (k === state.speed || state.transmitting) return;
+  state.speed = k;
+  try { localStorage.setItem("wavetrx-speed", k); } catch (_) {}
+  ui.speedLabel.textContent = speedText();
+  [...ui.speedMenu.children].forEach((li) => li.setAttribute("aria-selected", String(li.dataset.k === k)));
   buildModem();
-  dropGhost();
-  sys(`SPEED SET · ${speedText()}`);
+  dropIncoming();
+  sys(`Speed set · ${speedText()}`);
   setStatus();
+}
+ui.speed.addEventListener("click", () => (ui.speedMenu.classList.contains("open") ? closeMenu(false) : openMenu()));
+ui.speedMenu.addEventListener("keydown", (e) => {
+  const items = [...ui.speedMenu.children];
+  if (e.key === "ArrowDown") { e.preventDefault(); markActive(menuActive + 1); }
+  else if (e.key === "ArrowUp") { e.preventDefault(); markActive(menuActive - 1); }
+  else if (e.key === "Enter" || e.key === " ") { e.preventDefault(); pickSpeed(items[menuActive].dataset.k); }
+  else if (e.key === "Escape" || e.key === "Tab") closeMenu(e.key === "Escape");
 });
+document.addEventListener("click", (e) => { if (!e.target.closest(".speed")) closeMenu(false); });
+
+/* ------------------------------------------------------------ Spec / Scope */
+
+function setView(v) {
+  state.view = v;
+  ui.seg.querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.view === v)));
+  ui.seg.classList.toggle("right", v === "scope");
+  try { localStorage.setItem("wavetrx-view", v); } catch (_) {}
+}
+ui.seg.querySelectorAll("button").forEach((b) => b.addEventListener("click", () => setView(b.dataset.view)));
+ui.trk.addEventListener("click", () => setView(state.view === "spec" ? "scope" : "spec"));
 
 /* ------------------------------------------------------------ receive */
 
@@ -242,6 +333,7 @@ function onChunk(samples) {
   try {
     text = state.rx.push(samples);
     state.levels = Array.from(state.rx.levels());
+    state.lastChunk = performance.now();
     state.locked = state.rx.is_locked();
     state.bits = state.rx.bits_received();
   } catch (err) {
@@ -252,39 +344,125 @@ function onChunk(samples) {
   if (text != null && text.length) {
     received(text);
   } else if (state.locked && state.bits >= 2) {
-    showGhost();
-  } else if (!state.locked) {
-    dropGhost();
+    if (!state.incoming) state.incoming = new Incoming();
+  } else if (!state.locked && state.incoming) {
+    state.incoming.fail();
+    state.incoming = null;
   }
   setStatus();
 }
 
-function showGhost() {
-  if (!state.ghost) {
-    const { el, text, bits } = bubble("rx ghost", `RX · INCOMING · ${SPEED_LABEL[state.speed]}`);
-    text.textContent = "receiving";
-    state.ghost = { el, bits };
-  }
-  state.ghost.bits.textContent = `${state.bits} bits · ${Math.trunc(state.bits / 8)} bytes`;
-  scrollDown();
-}
-
-function dropGhost() {
-  if (state.ghost) {
-    state.ghost.el.remove();
-    state.ghost = null;
-  }
-}
-
-function received(textIn) {
-  dropGhost();
-  const bytes = new TextEncoder().encode(textIn).length;
-  const { el, text, bits } = bubble("rx", `RX · ${clock()} · ${bytes} B`);
-  bits.textContent = lastBits(toBits(textIn));
-  typewrite(text, textIn);
+function received(text) {
+  const bubble = state.incoming || new Incoming();
+  state.incoming = null;
+  bubble.success(text);
   if (navigator.vibrate) navigator.vibrate(25);
-  el.classList.add("done");
 }
+
+function dropIncoming() {
+  if (state.incoming) { state.incoming.fail(); state.incoming = null; }
+}
+
+// Signal strength per tone (LOW, NEXT, HIGH, START, END), 0..1, from the
+// receiver's levels in dB. A clean tone reads close to 0 dB.
+const sig = { lv: [0, 0, 0, 0, 0], loud: 0, active: -1 };
+function updateSignal(now) {
+  const fresh = !state.transmitting && now - state.lastChunk < 120;
+  for (let k = 0; k < 5; k++) {
+    const target = fresh ? clamp((state.levels[k] + 26) / 24) : 0;
+    sig.lv[k] += (target - sig.lv[k]) * .35;
+  }
+  sig.loud = Math.max(...sig.lv);
+  let best = -1, bv = .25;
+  sig.lv.forEach((v, k) => { if (k !== 1 && v > bv) { bv = v; best = k; } });   // NEXT is only a separator
+  sig.active = best;
+}
+
+const measure = document.createElement("div");
+measure.className = "measure";
+document.body.appendChild(measure);
+
+class Incoming {
+  constructor() {
+    const el = document.createElement("div");
+    el.className = "in";
+    el.innerHTML = `<canvas></canvas><div class="txt"></div>`;
+    ui.log.appendChild(el);
+    this.el = el;
+    this.cv = el.querySelector("canvas");
+    this.g = this.cv.getContext("2d");
+    this.txt = el.querySelector(".txt");
+    this.state = "rx";
+    this.born = performance.now();
+    this.endAt = 0;
+    this.amp = 0; this.cyc = 3; this.ph = 0;
+    scrollDown();
+    void el.offsetWidth;
+    el.classList.add("on");
+    bubbles.add(this);
+  }
+  success(text) {
+    this.state = "ok";
+    this.endAt = performance.now();
+    setTimeout(() => {
+      // grow to the size the finished message will have, then become a normal bubble
+      measure.style.maxWidth = `${(ui.log.clientWidth - 32) * .8}px`;   // same as .msg: 80% of the log's content width
+      measure.textContent = text;
+      const r = measure.getBoundingClientRect();
+      this.txt.textContent = text;
+      this.el.style.width = `${Math.ceil(r.width)}px`;
+      this.el.style.height = `${Math.ceil(r.height)}px`;
+      this.el.classList.add("ok");
+      scrollDown();
+      setTimeout(() => {
+        const msg = document.createElement("div");
+        msg.className = "msg rx";
+        msg.style.animation = "none";
+        msg.textContent = text;
+        this.el.replaceWith(msg);
+        bubbles.delete(this);
+        scrollDown();
+      }, 520);
+    }, reduceMotion ? 0 : 320);
+  }
+  fail() {
+    if (this.state !== "rx") return;
+    this.state = "bad";
+    this.endAt = performance.now();
+    setTimeout(() => this.el.classList.add("bad"), reduceMotion ? 0 : 380);
+    setTimeout(() => { this.el.remove(); bubbles.delete(this); }, 1000);
+  }
+  draw(now, dt) {
+    const age = now - this.born;
+    if (this.state === "rx" && age > 250 && !this.el.style.width) this.el.style.width = "150px";
+    const cv = this.cv, g = this.g, dpr = Math.min(devicePixelRatio || 1, 2);
+    const w = cv.clientWidth, h = cv.clientHeight;
+    if (!w || !h) return;
+    if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    g.clearRect(0, 0, w, h);
+    // the wave follows the live signal: height = strength, tightness = tone
+    const targetCyc = sig.active >= 0 ? [1.6, 3, 4.2, 5.6, 7][sig.active] : this.cyc;
+    this.cyc += (targetCyc - this.cyc) * .18;
+    this.amp += (sig.loud - this.amp) * .3;
+    this.ph += dt * .006 * (1 + this.cyc * .25);
+    const end = this.state === "rx" ? 0 : seg(now, this.endAt, this.endAt + 400);
+    const amp = (this.state === "ok" ? 1 - end : 1) * h * .34 * Math.max(this.amp, .08);
+    const grain = (this.state === "bad" ? .7 * end : 0) + (1 - clamp(this.amp * 1.6)) * .22;
+    g.lineCap = "round"; g.lineWidth = 2;
+    g.strokeStyle = "#ff8a3d"; g.shadowColor = "#ff8a3d"; g.shadowBlur = 6;
+    g.beginPath();
+    for (let x = 8; x <= w - 8; x += 2) {
+      const env = Math.sin(Math.PI * (x - 8) / (w - 16));
+      let y = h / 2 - amp * env * Math.sin((x - 8) / (w - 16) * this.cyc * 2 * Math.PI - this.ph);
+      y += grain * (noise(x + Math.floor(now / 45)) - .5) * h * .5;
+      if (x === 8) g.moveTo(x, y); else g.lineTo(x, y);
+    }
+    g.stroke();
+    g.shadowBlur = 0;
+  }
+}
+const bubbles = new Set();
 
 /* ------------------------------------------------------------ transmit */
 
@@ -301,303 +479,175 @@ function transmit(message) {
   try {
     samples = state.tx.encode(message);
   } catch (err) {
-    sys(`ENCODE ERROR: ${err.message || err}`);
+    sys(`Couldn’t send: ${err.message || err}`);
     return;
   }
   const ctx = state.ctx;
+  ctx.resume().catch(() => {});
   const buffer = ctx.createBuffer(1, samples.length, ctx.sampleRate);
   buffer.copyToChannel(samples, 0);
   const src = ctx.createBufferSource();
   src.buffer = buffer;
   src.connect(state.outGain);
 
-  const ms = Math.trunc((samples.length / ctx.sampleRate) * 1000);
-  const bytes = new TextEncoder().encode(message);
-  const { el, text, bits, prog } = bubble("tx", `TX · ${clock()} · ${bytes.length} B · ${ms} ms`);
-  text.textContent = message;
+  const el = document.createElement("div");
+  el.className = "msg tx";
+  el.textContent = message;
+  const prog = document.createElement("i");
+  prog.className = "prog";
+  el.appendChild(prog);
+  ui.log.appendChild(el);
+  scrollDown();
 
   state.transmitting = true;
-  dropGhost();
+  dropIncoming();
   ui.send.disabled = true;
-  ui.send.textContent = "TX…";
+  ui.speed.disabled = true;
+  closeMenu(false);
 
   const startAt = ctx.currentTime + 0.06;
-  state.txJob = {
-    startAt, duration: samples.length / ctx.sampleRate,
-    seq: frameSequence(bytes), bitsEl: bits, progEl: prog, lastIdx: -1,
-  };
+  state.txJob = { startAt, duration: samples.length / ctx.sampleRate, prog };
   src.start(startAt);
   src.onended = () => {
     state.transmitting = false;
     state.txJob = null;
-    state.txLamp = -1;
     state.resumeAt = ctx.currentTime + 0.3;
     resetReceiver();
-    el.classList.add("done");
-    bits.textContent = lastBits(toBits(message));
+    prog.style.width = "100%";
+    el.classList.add("sent");
     ui.send.disabled = false;
-    ui.send.textContent = "SEND";
+    ui.speed.disabled = false;
     setStatus();
   };
   setStatus();
 }
 
-// Same order as Transmitter::create: START NEXT (bit NEXT)*8n END NEXT.
-function frameSequence(bytes) {
-  const seq = ["START", "NEXT"];
-  for (const b of bytes) {
-    for (let i = 7; i >= 0; i--) {
-      seq.push((b >> i) & 1 ? "HIGH" : "LOW", "NEXT");
-    }
-  }
-  seq.push("END", "NEXT");
-  return seq;
-}
-
 /* ------------------------------------------------------------ status + log */
 
 function setStatus() {
-  let st = "listen", text = "LISTENING", meta = `${bitRate()} BIT/S`;
-  if (!state.micOn) { st = "off"; text = state.micDenied ? "SEND ONLY" : "MIC OFF"; }
-  if (state.locked && state.bits > 0) { st = "rx"; text = "RECEIVING"; meta = `${state.bits} BITS`; }
-  if (state.transmitting) { st = "tx"; text = "TRANSMITTING"; meta = "MIC PAUSED"; }
-  ui.status.dataset.state = st;
-  if (ui.statusText.textContent !== text) ui.statusText.textContent = text;
-  if (ui.statusMeta.textContent !== meta) ui.statusMeta.textContent = meta;
+  let s = "listen", text = "Listening";
+  if (!state.micOn) { s = "off"; text = state.micDenied ? "Microphone blocked" : "Microphone off"; }
+  if (state.incoming) { s = "rx"; text = "Receiving"; }
+  if (state.transmitting) { s = "tx"; text = "Sending"; }
+  ui.state.dataset.s = s;
+  if (ui.stateText.textContent !== text) ui.stateText.textContent = text;
 }
 
 function updateDiag() {
   if (!state.ctx) return;
-  const mic = state.micRate ? khz(state.micRate) : "?";
-  const st = state.ctx.state === "running" ? "" : ` ${state.ctx.state.toUpperCase()}`;
-  ui.diag.textContent = `MIC ${mic} · CTX ${khz(state.ctx.sampleRate)}${st}`;
+  const mic = state.micRate ? khzLabel(state.micRate) : "–";
+  const extra = state.ctx.state === "running" ? "" : ` · ${state.ctx.state.toUpperCase()}`;
+  ui.diag.textContent = `MIC ${mic} · CTX ${khzLabel(state.ctx.sampleRate)}${extra}`;
 }
 
 function sys(text) {
   const div = document.createElement("div");
   div.className = "sys";
-  div.textContent = `*** ${text} ***`;
+  div.textContent = text;
   ui.log.appendChild(div);
   scrollDown();
-}
-
-function bubble(kind, metaText) {
-  const el = document.createElement("div");
-  el.className = `msg ${kind}`;
-  const meta = document.createElement("div");
-  meta.className = "meta";
-  meta.textContent = metaText;
-  const text = document.createElement("div");
-  text.className = "text";
-  const bits = document.createElement("div");
-  bits.className = "bits";
-  el.append(meta, text, bits);
-  let prog = null;
-  if (kind === "tx") {
-    const bar = document.createElement("div");
-    bar.className = "prog";
-    prog = document.createElement("i");
-    bar.appendChild(prog);
-    el.appendChild(bar);
-  }
-  ui.log.appendChild(el);
-  scrollDown();
-  return { el, text, bits, prog };
-}
-
-function typewrite(el, full) {
-  const chars = Array.from(full);
-  if (reduceMotion) { el.textContent = full; return; }
-  el.classList.add("typing");
-  let i = 0;
-  const step = Math.max(12, Math.min(40, 900 / chars.length));
-  const tick = () => {
-    i++;
-    el.textContent = chars.slice(0, i).join("");
-    scrollDown();
-    if (i < chars.length) setTimeout(tick, step);
-    else setTimeout(() => el.classList.remove("typing"), 600);
-  };
-  tick();
-}
-
-function toBits(text) {
-  return Array.from(new TextEncoder().encode(text), (b) => b.toString(2).padStart(8, "0")).join(" ");
-}
-
-function lastBits(str) {
-  return str.length > 44 ? "…" + str.slice(-44) : str;
-}
-
-function clock() {
-  const d = new Date();
-  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
 function scrollDown() {
   ui.log.scrollTop = ui.log.scrollHeight;
 }
 
-/* ------------------------------------------------------------ scope / spectrum */
+/* ------------------------------------------------------------ display + animation */
 
-const vizCtx = ui.viz.getContext("2d");
+const vctx = ui.viz.getContext("2d");
 let timeData = new Float32Array(4096);
 let freqData = new Float32Array(2048);
 const SPEC_MAX_HZ = 12000; // shows where a 24 kHz voice-mode microphone cuts off
 
-ui.vizTabs.forEach((tab) => tab.addEventListener("click", () => setView(tab.dataset.view)));
-
-function setView(view) {
-  state.view = view;
-  ui.vizTabs.forEach((t) => t.setAttribute("aria-pressed", String(t.dataset.view === view)));
-  try { localStorage.setItem("wavetrx-view", view); } catch (_) {}
-}
-
 function resizeViz() {
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
-  // offset sizes ignore the power-on transform, unlike getBoundingClientRect
   ui.viz.width = Math.max(1, Math.round(ui.viz.offsetWidth * dpr));
   ui.viz.height = Math.max(1, Math.round(ui.viz.offsetHeight * dpr));
 }
 addEventListener("resize", resizeViz);
 
-function frame() {
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min(50, now - last);
+  last = now;
+  updateSignal(now);
   const analyser = state.transmitting ? state.outAnalyser : (state.micOn ? state.micAnalyser : null);
-  vizCtx.clearRect(0, 0, ui.viz.width, ui.viz.height);
+  vctx.setTransform(1, 0, 0, 1, 0, 0);
+  vctx.clearRect(0, 0, ui.viz.width, ui.viz.height);
   if (analyser) {
-    if (state.view === "spectrum") drawSpectrum(analyser);
+    if (state.view === "spec") drawSpectrum(analyser);
     else drawScope(analyser);
   }
-  drawLamps();
-  if (state.txJob) drawTx(state.txJob);
+  for (const b of bubbles) b.draw(now, dt);
+  if (state.txJob) {
+    const p = clamp((state.ctx.currentTime - state.txJob.startAt) / state.txJob.duration);
+    state.txJob.prog.style.width = `${(p * 100).toFixed(1)}%`;
+  }
   requestAnimationFrame(frame);
 }
 
-function traceColor() {
-  return state.transmitting ? "255,190,74" : "141,255,168";
-}
-
 function drawScope(analyser) {
-  const w = ui.viz.width, h = ui.viz.height;
+  const w = ui.viz.width, h = ui.viz.height, dpr = w / Math.max(1, ui.viz.clientWidth);
   if (timeData.length !== analyser.fftSize) timeData = new Float32Array(analyser.fftSize);
   analyser.getFloatTimeDomainData(timeData);
-
-  // auto-scale so a quiet microphone still shows a readable trace
   let peak = 0.02;
   for (let i = 0; i < timeData.length; i++) peak = Math.max(peak, Math.abs(timeData[i]));
-  const scale = (h * 0.42) / peak;
-
-  const color = traceColor();
-  vizCtx.lineWidth = Math.max(1.5, h / 60);
-  vizCtx.strokeStyle = `rgba(${color},.95)`;
-  vizCtx.shadowColor = `rgba(${color},.8)`;
-  vizCtx.shadowBlur = 6;
-  vizCtx.beginPath();
+  const scale = (h * 0.38) / peak;
+  vctx.lineWidth = 2 * dpr;
+  vctx.strokeStyle = "#ff8a3d";
+  vctx.shadowColor = "#ff8a3d";
+  vctx.shadowBlur = 8 * dpr;
+  vctx.beginPath();
   const n = 160; // the most recent ~3 ms: a few cycles of each tone
   const off = timeData.length - n;
   for (let i = 0; i < n; i++) {
     const x = (i / (n - 1)) * w;
     const y = h / 2 - timeData[off + i] * scale;
-    if (i) vizCtx.lineTo(x, y); else vizCtx.moveTo(x, y);
+    if (i) vctx.lineTo(x, y); else vctx.moveTo(x, y);
   }
-  vizCtx.stroke();
-  vizCtx.shadowBlur = 0;
+  vctx.stroke();
+  vctx.shadowBlur = 0;
 }
 
 function drawSpectrum(analyser) {
-  const w = ui.viz.width, h = ui.viz.height;
-  const dpr = w / Math.max(1, ui.viz.clientWidth);
+  const w = ui.viz.width, h = ui.viz.height, dpr = w / Math.max(1, ui.viz.clientWidth);
   if (freqData.length !== analyser.frequencyBinCount) freqData = new Float32Array(analyser.frequencyBinCount);
   analyser.getFloatFrequencyData(freqData);
-  const nyquist = state.ctx.sampleRate / 2;
-  const binHz = nyquist / freqData.length;
+  const binHz = state.ctx.sampleRate / 2 / freqData.length;
   const lastBin = Math.min(freqData.length - 1, Math.floor(SPEC_MAX_HZ / binHz));
   const minDb = -110, maxDb = -10;
-  const labelH = 14 * dpr;
-  const plotH = h - labelH;
-  const yOf = (db) => plotH - Math.max(0, Math.min(1, (db - minDb) / (maxDb - minDb))) * plotH;
+  const base = h - 16 * dpr;
+  const yOf = (db) => base - clamp((db - minDb) / (maxDb - minDb)) * (base - 8 * dpr);
   const xOf = (hz) => (hz / SPEC_MAX_HZ) * w;
 
   // tone markers for the current speed
-  vizCtx.font = `${12 * dpr}px VT323, monospace`;
-  vizCtx.textAlign = "center";
-  vizCtx.textBaseline = "bottom";
-  const names = ["L", "N", "H", "S", "E"]; // LOW NEXT HIGH START END
-  state.freqs.forEach((f, i) => {
-    const x = xOf(f);
-    vizCtx.fillStyle = "rgba(141,255,168,.16)";
-    vizCtx.fillRect(x - dpr, 0, 2 * dpr, plotH);
-    vizCtx.fillStyle = "rgba(141,255,168,.55)";
-    vizCtx.fillText(names[i], x, h);
+  vctx.font = `${10 * dpr}px "Fira Sans", sans-serif`;
+  vctx.textAlign = "center";
+  vctx.textBaseline = "alphabetic";
+  "LNHSE".split("").forEach((c, i) => {
+    const x = xOf(state.freqs[i]);
+    vctx.fillStyle = "#ff8a3d26";
+    vctx.fillRect(x - dpr / 2, 6 * dpr, dpr, base - 6 * dpr);
+    vctx.fillStyle = i === sig.active ? "#ffb070" : "#a99f8a";
+    vctx.fillText(c, x, h - 4 * dpr);
   });
-  // kHz ticks
-  vizCtx.fillStyle = "rgba(141,255,168,.28)";
-  for (let k = 2; k < SPEC_MAX_HZ / 1000; k += 2) {
-    vizCtx.fillText(`${k}k`, xOf(k * 1000), labelH - dpr);
-  }
 
-  // filled spectrum
-  const color = traceColor();
-  vizCtx.beginPath();
-  vizCtx.moveTo(0, plotH);
-  for (let b = 0; b <= lastBin; b++) {
-    vizCtx.lineTo(xOf(b * binHz), yOf(freqData[b]));
-  }
-  vizCtx.lineTo(xOf(lastBin * binHz), plotH);
-  vizCtx.closePath();
-  vizCtx.fillStyle = `rgba(${color},.18)`;
-  vizCtx.fill();
-  vizCtx.beginPath();
+  vctx.beginPath();
   for (let b = 0; b <= lastBin; b++) {
     const x = xOf(b * binHz), y = yOf(freqData[b]);
-    if (b) vizCtx.lineTo(x, y); else vizCtx.moveTo(x, y);
+    if (b) vctx.lineTo(x, y); else vctx.moveTo(x, y);
   }
-  vizCtx.lineWidth = Math.max(1.2, dpr * 1.2);
-  vizCtx.strokeStyle = `rgba(${color},.95)`;
-  vizCtx.shadowColor = `rgba(${color},.7)`;
-  vizCtx.shadowBlur = 5;
-  vizCtx.stroke();
-  vizCtx.shadowBlur = 0;
-}
-
-function drawLamps() {
-  for (let i = 0; i < 5; i++) {
-    const on = state.transmitting ? state.txLamp === i : state.levels[i] >= -state.threshold;
-    // short hold so a 1 ms tone is still visible to the eye
-    state.lampGlow[i] = on ? 6 : Math.max(0, state.lampGlow[i] - 1);
-    const lit = state.lampGlow[i] > 0;
-    const lamp = ui.lamps[i];
-    if (lamp.classList.contains("on") !== lit) lamp.classList.toggle("on", lit);
-    if (lamp.classList.contains("tx") !== state.transmitting) lamp.classList.toggle("tx", state.transmitting);
-  }
-  if (!state.transmitting) state.levels = state.levels.map((v) => v - 1.5);
-}
-
-function drawTx(job) {
-  const [tone, gap] = state.timing;
-  const pulse = tone + gap;
-  const lead = 4 * gap; // Transmitter::append_silence
-  const t = (state.ctx.currentTime - job.startAt) * 1e6;
-  const p = Math.min(1, Math.max(0, t / (job.duration * 1e6)));
-  job.progEl.style.width = `${(p * 100).toFixed(1)}%`;
-
-  const rel = t - lead;
-  const idx = Math.floor(rel / pulse);
-  state.txLamp = rel >= 0 && idx < job.seq.length ? LAMP[job.seq[idx]] : -1;
-
-  if (idx !== job.lastIdx && idx >= 0) {
-    job.lastIdx = idx;
-    // bits sent so far, as they leave the speaker
-    let out = "";
-    for (let k = 2; k <= Math.min(idx, job.seq.length - 3); k += 2) {
-      const s = job.seq[k];
-      if (s === "HIGH" || s === "LOW") {
-        out += s === "HIGH" ? "1" : "0";
-        if (((k - 2) / 2 + 1) % 8 === 0) out += " ";
-      }
-    }
-    job.bitsEl.textContent = lastBits(out);
-  }
+  vctx.lineWidth = 1.4 * dpr;
+  vctx.strokeStyle = "#ff8a3d";
+  vctx.shadowColor = "#ff8a3d";
+  vctx.shadowBlur = 6 * dpr;
+  vctx.stroke();
+  vctx.shadowBlur = 0;
+  vctx.lineTo(xOf(lastBin * binHz), base);
+  vctx.lineTo(0, base);
+  vctx.closePath();
+  vctx.fillStyle = "#ff8a3d24";
+  vctx.fill();
 }
 
 document.addEventListener("visibilitychange", () => {
