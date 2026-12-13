@@ -59,9 +59,9 @@ const state = {
   view: "spec",
 };
 
+// Every load starts on Voice (the speed is not remembered between visits).
 try {
-  const saved = localStorage.getItem("wavetrx-speed");
-  if (saved && SPEEDS[saved]) state.speed = saved;
+  localStorage.removeItem("wavetrx-speed");   // tidy up what older versions saved
   const view = localStorage.getItem("wavetrx-view");
   if (view === "spec" || view === "scope") state.view = view;
 } catch (_) { /* storage can be blocked: keep the defaults */ }
@@ -368,7 +368,6 @@ function pickSpeed(k) {
   closeMenu(true);
   if (k === state.speed || state.transmitting) return;
   state.speed = k;
-  try { localStorage.setItem("wavetrx-speed", k); } catch (_) {}
   ui.speedLabel.textContent = speedText();
   [...ui.speedMenu.children].forEach((li) => li.setAttribute("aria-selected", String(li.dataset.k === k)));
   buildModem();
