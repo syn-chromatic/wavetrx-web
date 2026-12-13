@@ -21,6 +21,7 @@ const ui = {
   state: $("state"), stateText: $("state-text"),
   viz: $("viz"), diag: $("diag"), seg: $("seg"), trk: $("trk"),
   log: $("log"), form: $("composer"), input: $("msg"), send: $("send"),
+  hint: $("hint"), srcBtn: $("src-btn"), scrim: $("scrim"), sources: $("sources"), srcClose: $("src-close"),
 };
 
 const SPEEDS = {
@@ -46,7 +47,8 @@ const state = {
   stream: null, source: null, micRate: null,
   micAnalyser: null, outAnalyser: null, outGain: null,
   tx: null, rx: null, speed: "voice", timing: [1000, 2000], freqs: [1000, 3000, 5000, 7000, 9000],
-  micOn: false, micDenied: false, transmitting: false, resumeAt: 0,
+  micOn: false, micDenied: false, micLost: false, micMuted: false, micSettled: false,
+  transmitting: false, resumeAt: 0,
   levels: [-120, -120, -120, -120, -120], lastChunk: 0,
   locked: false, bits: 0, incoming: null, txJob: null,
   view: "spec",
@@ -86,7 +88,16 @@ function powerOn() {
   // Both of these must start inside the tap.
   state.ctx = makeContext(48000);
   state.ctx.resume().catch(() => {});
-  const mic = openMic(true).catch((err) => { console.warn(err); state.micDenied = true; });
+  const mic = openMic(true)
+    .catch((err) => { console.warn(err); state.micDenied = true; })
+    .finally(() => { state.micSettled = true; ui.hint.classList.remove("show"); });
+  // If the permission question is still open when the animation is done,
+  // say what the page is waiting for (the browser's prompt is easy to miss).
+  setTimeout(() => {
+    if (state.micSettled) return;
+    ui.hint.textContent = "Allow the microphone to continue";
+    ui.hint.classList.add("show");
+  }, (reduceMotion ? 150 : T_OPEN) + 500);
 
   boot.start = performance.now();
   boot.raf = requestAnimationFrame(bootFrame);
@@ -153,7 +164,7 @@ function openChat() {
 
   renderSpeedMenu();
   setView(state.view);
-  state.ctx.onstatechange = updateDiag;
+  state.ctx.onstatechange = () => { updateDiag(); setStatus(); };
   updateDiag();
   if (state.wasm) {
     sys(`Link ready · ${speedText()}`);
@@ -225,11 +236,45 @@ async function openMic(first = false) {
   source.connect(state.micAnalyser);
   state.stream = stream;
   state.source = source;
+  watchTrack(stream);
   const settings = stream.getAudioTracks()[0]?.getSettings?.() || {};
   state.micRate = settings.sampleRate || null;
   state.micOn = true;
   updateDiag();
 }
+
+// Phones can stop the microphone (screen locked, another app, a call).
+// Notice it, so the page never says "Listening" while it is deaf.
+function watchTrack(stream) {
+  const track = stream.getAudioTracks()[0];
+  if (!track) return;
+  track.addEventListener("ended", () => {
+    if (state.stream !== stream) return;
+    state.micOn = false;
+    state.micLost = true;
+    dropIncoming();
+    sys("Microphone stopped · tap anywhere to restart it");
+    setStatus();
+  });
+  track.addEventListener("mute", () => { if (state.stream === stream) { state.micMuted = true; setStatus(); } });
+  track.addEventListener("unmute", () => { if (state.stream === stream) { state.micMuted = false; setStatus(); } });
+}
+
+// Phones only allow audio to restart after a tap, so any tap on the page
+// resumes paused audio and reopens a microphone that was stopped.
+let reviving = false;
+addEventListener("pointerdown", () => {
+  if (!state.opened || !state.ctx) return;
+  if (state.ctx.state !== "running") state.ctx.resume().catch(() => {});
+  if (state.micLost && !reviving) {
+    reviving = true;
+    try { state.source && state.source.disconnect(); } catch (_) { /* already gone */ }
+    openMic()
+      .then(() => { state.micLost = false; state.micMuted = false; sys("Microphone back on"); })
+      .catch((err) => console.warn(err))
+      .finally(() => { reviving = false; setStatus(); });
+  }
+}, { capture: true, passive: true });
 
 /* ------------------------------------------------------------ modem */
 
@@ -365,7 +410,7 @@ function dropIncoming() {
 
 // Signal strength per tone (LOW, NEXT, HIGH, START, END), 0..1, from the
 // receiver's levels in dB. A clean tone reads close to 0 dB.
-const sig = { lv: [0, 0, 0, 0, 0], loud: 0, active: -1 };
+const sig = { lv: [0, 0, 0, 0, 0], loud: 0, active: -1, top: -1 };
 function updateSignal(now) {
   const fresh = !state.transmitting && now - state.lastChunk < 120;
   for (let k = 0; k < 5; k++) {
@@ -376,6 +421,9 @@ function updateSignal(now) {
   let best = -1, bv = .25;
   sig.lv.forEach((v, k) => { if (k !== 1 && v > bv) { bv = v; best = k; } });   // NEXT is only a separator
   sig.active = best;
+  let top = -1, tv = .25;
+  sig.lv.forEach((v, k) => { if (v > tv) { tv = v; top = k; } });
+  sig.top = top;   // loudest tone of all five, lit up in the spectrum
 }
 
 const measure = document.createElement("div");
@@ -526,9 +574,13 @@ function transmit(message) {
 
 function setStatus() {
   let s = "listen", text = "Listening";
-  if (!state.micOn) { s = "off"; text = state.micDenied ? "Microphone blocked" : "Microphone off"; }
+  if (!state.micOn) {
+    s = "off";
+    text = state.micDenied ? "Microphone blocked" : state.micLost ? "Mic stopped · tap to restart" : "Microphone off";
+  } else if (state.micMuted) { s = "off"; text = "Microphone paused"; }
   if (state.incoming) { s = "rx"; text = "Receiving"; }
   if (state.transmitting) { s = "tx"; text = "Sending"; }
+  if (state.ctx && state.opened && state.ctx.state !== "running") { s = "off"; text = "Audio paused · tap to resume"; }
   ui.state.dataset.s = s;
   if (ui.stateText.textContent !== text) ui.stateText.textContent = text;
 }
@@ -575,7 +627,6 @@ function keepBottom() {
 const vctx = ui.viz.getContext("2d");
 let timeData = new Float32Array(4096);
 let freqData = new Float32Array(2048);
-const SPEC_MAX_HZ = 12000; // shows where a 24 kHz voice-mode microphone cuts off
 
 function resizeViz() {
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -592,10 +643,9 @@ function frame(now) {
   const analyser = state.transmitting ? state.outAnalyser : (state.micOn ? state.micAnalyser : null);
   vctx.setTransform(1, 0, 0, 1, 0, 0);
   vctx.clearRect(0, 0, ui.viz.width, ui.viz.height);
-  if (analyser) {
-    if (state.view === "spec") drawSpectrum(analyser);
-    else drawScope(analyser);
-  }
+  // the spectrum keeps its scale and tone lanes even with no signal
+  if (state.view === "spec") drawSpectrum(analyser);
+  else if (analyser) drawScope(analyser);
   for (const b of bubbles) b.draw(now, dt);
   keepBottom();
   if (state.txJob) {
@@ -628,38 +678,75 @@ function drawScope(analyser) {
   vctx.shadowBlur = 0;
 }
 
-function drawSpectrum(analyser) {
-  const w = ui.viz.width, h = ui.viz.height, dpr = w / Math.max(1, ui.viz.clientWidth);
-  if (freqData.length !== analyser.frequencyBinCount) freqData = new Float32Array(analyser.frequencyBinCount);
-  analyser.getFloatFrequencyData(freqData);
-  const binHz = state.ctx.sampleRate / 2 / freqData.length;
-  const lastBin = Math.min(freqData.length - 1, Math.floor(SPEC_MAX_HZ / binHz));
-  const minDb = -110, maxDb = -10;
-  const base = h - 16 * dpr;
-  const yOf = (db) => base - clamp((db - minDb) / (maxDb - minDb)) * (base - 8 * dpr);
-  const xOf = (hz) => (hz / SPEC_MAX_HZ) * w;
+// The display covers the current speed's tones (0 Hz to 1.5x the highest),
+// so the tones spread across its width.
+function specMaxHz() {
+  return Math.min(Math.max(...state.freqs) * 1.5, state.ctx.sampleRate / 2);
+}
+// kHz labels every `major` Hz (3 to 7 of them), notches every half of that
+function specStep(maxHz) {
+  for (const step of [500, 1000, 2000, 5000]) if (maxHz / step <= 7) return step;
+  return 10000;
+}
+const FONT = (px, weight) => `${weight} ${px}px "Fira Sans", system-ui, sans-serif`;
 
-  // tone markers for the current speed
-  vctx.font = `${10 * dpr}px "Fira Sans", sans-serif`;
+function drawSpectrum(analyser) {
+  const dpr = ui.viz.width / Math.max(1, ui.viz.clientWidth);
+  const w = ui.viz.width / dpr, h = ui.viz.height / dpr;
+  vctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+  const maxHz = specMaxHz();
+  const xOf = (hz) => (hz / maxHz) * w;
+  const top = 18, base = h - 18;
+  const minDb = -110, maxDb = -10;
+  const yOf = (db) => base - clamp((db - minDb) / (maxDb - minDb)) * (base - top);
+
+  // one lane per tone, as wide as the band the receiver listens to
+  const lane = Math.max(4, xOf(1e6 / TIMING[state.speed][0]));
   vctx.textAlign = "center";
   vctx.textBaseline = "alphabetic";
   "LNHSE".split("").forEach((c, i) => {
-    const x = xOf(state.freqs[i]);
-    vctx.fillStyle = "#ff8a3d26";
-    vctx.fillRect(x - dpr / 2, 6 * dpr, dpr, base - 6 * dpr);
-    vctx.fillStyle = i === sig.active ? "#ffb070" : "#a99f8a";
-    vctx.fillText(c, x, h - 4 * dpr);
+    const x = xOf(state.freqs[i]), on = i === sig.top;
+    const grad = vctx.createLinearGradient(0, 0, 0, base);
+    grad.addColorStop(0, on ? "#ff8a3d40" : "#ff8a3d12");
+    grad.addColorStop(1, on ? "#ff8a3d10" : "#ff8a3d04");
+    vctx.fillStyle = grad;
+    vctx.fillRect(x - lane / 2, 0, lane, base);
+    vctx.font = FONT(10, 500);
+    vctx.fillStyle = on ? "#ffc08a" : "#8c8270";
+    vctx.fillText(c, x, 13);
   });
 
+  // the spectrum itself
+  if (analyser) drawTrace(analyser, maxHz, xOf, yOf, base);
+
+  // kHz scale: notches along the bottom edge, numbers on the big ones
+  vctx.fillStyle = "#ffffff18";
+  vctx.fillRect(0, base, w, 1);
+  const major = specStep(maxHz), minor = major / 2;
+  vctx.font = FONT(9, 400);
+  for (let hz = minor; hz < maxHz; hz += minor) {
+    const x = xOf(hz), big = hz % major === 0;
+    vctx.fillStyle = "#a99f8a";
+    vctx.fillRect(x - .5, base, 1, big ? 6 : 3);
+    if (big && x > 10 && x < w - 10) vctx.fillText(`${Math.trunc(hz / 100) / 10}k`, x, h - 4);
+  }
+}
+
+function drawTrace(analyser, maxHz, xOf, yOf, base) {
+  if (freqData.length !== analyser.frequencyBinCount) freqData = new Float32Array(analyser.frequencyBinCount);
+  analyser.getFloatFrequencyData(freqData);
+  const binHz = state.ctx.sampleRate / 2 / freqData.length;
+  const lastBin = Math.min(freqData.length - 1, Math.ceil(maxHz / binHz));
   vctx.beginPath();
   for (let b = 0; b <= lastBin; b++) {
     const x = xOf(b * binHz), y = yOf(freqData[b]);
     if (b) vctx.lineTo(x, y); else vctx.moveTo(x, y);
   }
-  vctx.lineWidth = 1.4 * dpr;
+  vctx.lineWidth = 1.4;
   vctx.strokeStyle = "#ff8a3d";
   vctx.shadowColor = "#ff8a3d";
-  vctx.shadowBlur = 6 * dpr;
+  vctx.shadowBlur = 6;
   vctx.stroke();
   vctx.shadowBlur = 0;
   vctx.lineTo(xOf(lastBin * binHz), base);
@@ -668,6 +755,39 @@ function drawSpectrum(analyser) {
   vctx.fillStyle = "#ff8a3d24";
   vctx.fill();
 }
+
+/* ------------------------------------------------------------ sources */
+
+function openSources() {
+  closeMenu(false);
+  ui.scrim.classList.add("open");
+  ui.sources.classList.add("open");
+  ui.sources.inert = false;
+  ui.srcBtn.setAttribute("aria-expanded", "true");
+  ui.sources.querySelector("a").focus({ preventScroll: true });
+}
+function closeSources() {
+  if (!ui.sources.classList.contains("open")) return;
+  ui.scrim.classList.remove("open");
+  ui.sources.classList.remove("open");
+  ui.sources.inert = true;
+  ui.srcBtn.setAttribute("aria-expanded", "false");
+  ui.srcBtn.focus({ preventScroll: true });
+}
+ui.srcBtn.addEventListener("click", openSources);
+ui.srcClose.addEventListener("click", closeSources);
+// a click anywhere outside the window closes it (the dimmed chat or the sides on a wide screen)
+document.addEventListener("click", (e) => { if (!e.target.closest("#sources, #src-btn")) closeSources(); });
+document.addEventListener("keydown", (e) => {
+  if (!ui.sources.classList.contains("open")) return;
+  if (e.key === "Escape") { closeSources(); return; }
+  if (e.key !== "Tab") return;
+  // keep keyboard focus inside the window while it is open
+  const items = [...ui.sources.querySelectorAll("a, button")];
+  const i = items.indexOf(document.activeElement);
+  if (e.shiftKey && i <= 0) { e.preventDefault(); items[items.length - 1].focus(); }
+  else if (!e.shiftKey && i === items.length - 1) { e.preventDefault(); items[0].focus(); }
+});
 
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden && state.ctx && state.ctx.state !== "running") state.ctx.resume();
