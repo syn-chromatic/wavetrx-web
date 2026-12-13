@@ -235,11 +235,15 @@ impl WebReceiver {
         // A call either locks onto START or reads ahead, so call a few times.
         let mut decoded: Option<String> = None;
         for _ in 0..3 {
+            let was_locked: bool = self.rx.is_locked();
             if let Some(text) = self.rx.analyze_buffer() {
                 decoded = Some(match decoded {
                     Some(prev) => prev + &text,
                     None => text,
                 });
+            }
+            if !was_locked && !self.rx.is_locked() {
+                break;
             }
         }
         decoded
@@ -269,10 +273,10 @@ impl WebReceiver {
         let mut start = 0;
         while start + self.tone_size <= chunk.len() {
             let window = &chunk[start..start + self.tone_size];
-            for (i, f) in freqs.iter().enumerate() {
-                let db = self.magnitude.get_magnitude(window, *f);
-                if db.is_finite() && db > best[i] {
-                    best[i] = db;
+            let levels = self.magnitude.get_magnitudes(window, &freqs);
+            for (i, db) in levels.iter().enumerate() {
+                if db.is_finite() && *db > best[i] {
+                    best[i] = *db;
                 }
             }
             start += step;

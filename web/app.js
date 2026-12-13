@@ -576,7 +576,6 @@ class Incoming {
         const amp = (this.state === "ok" ? 1 - end : 1) * h * .34 * Math.max(this.amp, .08);
         const grain = (this.state === "bad" ? .7 * end : 0) + (1 - clamp(this.amp * 1.6)) * .22;
         g.lineCap = "round"; g.lineWidth = 2;
-        g.strokeStyle = "#ff8a3d"; g.shadowColor = "#ff8a3d"; g.shadowBlur = 6;
         g.beginPath();
         for (let x = 8; x <= w - 8; x += 2) {
             const env = Math.sin(Math.PI * (x - 8) / (w - 16));
@@ -584,8 +583,7 @@ class Incoming {
             y += grain * (noise(x + Math.floor(now / 45)) - .5) * h * .5;
             if (x === 8) g.moveTo(x, y); else g.lineTo(x, y);
         }
-        g.stroke();
-        g.shadowBlur = 0;
+        glowStroke(g, 2, "255,138,61", 1, 6);
     }
 }
 const bubbles = new Set();
@@ -828,16 +826,20 @@ function drawTitle(t, now) {
     const amp = h * .38 * (reduceMotion ? 1 : .6 + .4 * Math.sin(now / 900));
     const phase = reduceMotion ? 0 : now / 620;
     const thick = h > 50 ? 1.4 : 1;   // a slightly heavier line on the big glass
-    g.lineWidth = (2 + .8 * (1 - a)) * thick; g.lineCap = "round";
-    g.strokeStyle = `rgba(${c},${(.5 * fade).toFixed(3)})`;
-    g.shadowColor = `rgb(${c})`; g.shadowBlur = 10 * fade * thick;
+    g.lineCap = "round";
     g.beginPath();
     for (let x = 0; x <= w; x += 1.5) {
         const y = h / 2 - amp * Math.sin(Math.PI * x / w) * Math.sin(x / w * 3 * Math.PI - phase);
         if (x) g.lineTo(x, y); else g.moveTo(x, y);
     }
-    g.stroke();
-    g.shadowBlur = 0;
+    glowStroke(g, (2 + .8 * (1 - a)) * thick, c, .5 * fade, 10 * fade * thick);
+}
+function glowStroke(g, width, rgb, alpha, glow) {
+    if (glow > 0.5) {
+        g.lineWidth = width + glow; g.strokeStyle = `rgba(${rgb},${(alpha * .12).toFixed(3)})`; g.stroke();
+        g.lineWidth = width + glow * .45; g.strokeStyle = `rgba(${rgb},${(alpha * .22).toFixed(3)})`; g.stroke();
+    }
+    g.lineWidth = width; g.strokeStyle = `rgba(${rgb},${alpha.toFixed(3)})`; g.stroke();
 }
 function titleLoop(now) {
     for (const t of titles) drawTitle(t, now);
@@ -852,10 +854,6 @@ function drawScope(analyser) {
     let peak = 0.02;
     for (let i = 0; i < timeData.length; i++) peak = Math.max(peak, Math.abs(timeData[i]));
     const scale = (h * 0.38) / peak;
-    vctx.lineWidth = 2 * dpr;
-    vctx.strokeStyle = "#ff8a3d";
-    vctx.shadowColor = "#ff8a3d";
-    vctx.shadowBlur = 8 * dpr;
     vctx.beginPath();
     const n = 160; // the most recent ~3 ms: a few cycles of each tone
     const off = timeData.length - n;
@@ -864,8 +862,7 @@ function drawScope(analyser) {
         const y = h / 2 - timeData[off + i] * scale;
         if (i) vctx.lineTo(x, y); else vctx.moveTo(x, y);
     }
-    vctx.stroke();
-    vctx.shadowBlur = 0;
+    glowStroke(vctx, 2 * dpr, "255,138,61", 1, 8 * dpr);
 }
 
 // The display covers the current speed's tones (0 Hz to 1.5x the highest),
@@ -937,12 +934,7 @@ function drawTrace(analyser, lo, hi, xOf, yOf, base) {
         const x = xOf(b * binHz), y = yOf(freqData[b]);
         if (b > firstBin) vctx.lineTo(x, y); else vctx.moveTo(x, y);
     }
-    vctx.lineWidth = 1.4;
-    vctx.strokeStyle = "#ff8a3d";
-    vctx.shadowColor = "#ff8a3d";
-    vctx.shadowBlur = 6;
-    vctx.stroke();
-    vctx.shadowBlur = 0;
+    glowStroke(vctx, 1.4, "255,138,61", 1, 6);
     vctx.lineTo(xOf(lastBin * binHz), base);
     vctx.lineTo(xOf(firstBin * binHz), base);
     vctx.closePath();
