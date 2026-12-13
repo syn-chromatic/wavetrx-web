@@ -74,12 +74,14 @@ try {
   const fromHash = location.hash.startsWith("#custom=") ? parseCustom(decodeURIComponent(location.hash.slice(8))) : null;
   const stored = parseCustom(localStorage.getItem("wavetrx-custom") || "");
   state.custom = fromHash || stored || { ...CUSTOM_DEFAULT, freqs: [...CUSTOM_DEFAULT.freqs] };
-  if (fromHash) { customFromLink = true; state.speed = "custom"; localStorage.setItem("wavetrx-custom", customText(fromHash)); }
+  // a link only brings its settings in; the page still opens on Voice
+  if (fromHash) { customFromLink = true; localStorage.setItem("wavetrx-custom", customText(fromHash)); }
+  if (location.hash.startsWith("#custom=")) history.replaceState(null, "", location.pathname + location.search);
 } catch (_) { state.custom = { ...CUSTOM_DEFAULT, freqs: [...CUSTOM_DEFAULT.freqs] }; }
 const timingOf = (speed) => (speed === "custom" ? [state.custom.tone, state.custom.gap] : TIMING[speed]);
 
-// Every load starts on Voice (the speed is not remembered between visits),
-// unless the page was opened with a custom-speed link.
+// Every load starts on Voice (the speed is not remembered between visits).
+// The custom settings themselves are kept.
 try {
   localStorage.removeItem("wavetrx-speed");   // tidy up what older versions saved
   const view = localStorage.getItem("wavetrx-view");
@@ -216,7 +218,7 @@ function openChat() {
   updateDiag();
   if (state.wasm) {
     sys(`Link ready · ${speedText()}`);
-    if (customFromLink) sys("Custom speed from the link · open it on both devices");
+    if (customFromLink) sys("Custom settings loaded from the link · pick Custom to use them");
     sys("Use the same speed on both devices");
   } else {
     sys("The WaveTrx engine didn’t load. Reload the page to try again.");
@@ -1006,7 +1008,6 @@ function devApply() {
   if (state.transmitting) { dev.report.innerHTML += `\n<span class="warn">wait until sending is done</span>`; return; }
   state.custom = c;
   try { localStorage.setItem("wavetrx-custom", customText(c)); } catch (_) {}
-  history.replaceState(null, "", `#custom=${customText(c)}`);
   closeDev();
   renderSpeedMenu();
   if (state.speed === "custom") {
