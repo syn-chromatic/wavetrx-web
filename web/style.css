@@ -226,7 +226,7 @@ body {
   color: var(--orange-text);
   text-shadow: 0 0 6px #ff8a3d66;
   background: linear-gradient(#262220, #171412);
-  border: 0; border-radius: 17px;
+  border: 0; border-radius: 8px;   /* same corners as the title glass */
   box-shadow: inset 0 1px 3px #000, 0 0 0 1px #3a3530;
   cursor: pointer; white-space: nowrap;
 }
