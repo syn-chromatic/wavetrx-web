@@ -202,10 +202,20 @@ body {
 }
 .title-glass h1 b { font-weight: 400; }   /* a bolder W and T */
 
+/* the bigger version on the opening panel */
+.title-glass.big {
+  height: auto; padding: 4px 22px 8px;
+  border-radius: 14px;
+  box-shadow: inset 0 3px 12px #000, 0 0 0 6px #cfc5b0, 0 0 0 8px #a99f8a;
+  margin: 8px 0;
+}
+.title-glass.big .tg-rim { border-radius: 14px; box-shadow: inset 0 0 22px var(--orange); }
+.title-glass.big h1.name { color: var(--orange-text); line-height: 1.15; }
+
 @media (max-width: 360px) {
   .panel-head .bar { padding-left: 14px; padding-right: 12px; }
-  .title-glass { padding: 0 10px; height: 38px; }
-  .title-glass h1 { font-size: 24px; }
+  .title-glass:not(.big) { padding: 0 10px; height: 38px; }
+  .title-glass:not(.big) h1 { font-size: 24px; }
 }
 
 .speed { position: relative; flex: none; z-index: 5; }
