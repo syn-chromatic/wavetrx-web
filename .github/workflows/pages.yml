@@ -25,14 +25,27 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
 
+      # Keeps compiled dependencies between runs, so only changed code is rebuilt.
+      - name: Cache the Rust build
+        uses: Swatinem/rust-cache@v2
+
       - name: Build the wasm module (original wavetrx crate, no cpal)
         run: cargo build -p wavetrx-web --release --target wasm32-unknown-unknown
 
+      # Downloads the ready-made wasm-bindgen program instead of compiling it
+      # (compiling took minutes). Falls back to compiling if the download fails.
       - name: Install wasm-bindgen-cli matching the crate version
         run: |
           VERSION=$(cargo pkgid wasm-bindgen | sed 's/.*[#@]//')
           echo "wasm-bindgen $VERSION"
-          cargo install wasm-bindgen-cli --version "$VERSION" --locked
+          NAME="wasm-bindgen-$VERSION-x86_64-unknown-linux-musl"
+          URL="https://github.com/wasm-bindgen/wasm-bindgen/releases/download/$VERSION/$NAME.tar.gz"
+          if curl -fsSL "$URL" | tar -xz -C "$RUNNER_TEMP"; then
+            echo "$RUNNER_TEMP/$NAME" >> "$GITHUB_PATH"
+          else
+            echo "Download failed, compiling wasm-bindgen-cli instead"
+            cargo install wasm-bindgen-cli --version "$VERSION" --locked
+          fi
 
       - name: Generate the JavaScript bindings
         run: |
