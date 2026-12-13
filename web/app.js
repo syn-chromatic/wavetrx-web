@@ -27,6 +27,7 @@ const ui = {
     viz: $("viz"), diag: $("diag"), seg: $("seg"), trk: $("trk"),
     log: $("log"), form: $("composer"), input: $("msg"), send: $("send"),
     hint: $("hint"), srcBtn: $("src-btn"), scrim: $("scrim"), sources: $("sources"), srcClose: $("src-close"),
+    rec: $("rec"), recLabel: $("rec-label"),
 };
 
 const SPEEDS = {
@@ -440,6 +441,7 @@ ui.trk.addEventListener("click", () => setView(state.view === "spec" ? "scope" :
 /* ------------------------------------------------------------ receive */
 
 function onChunk(samples) {
+    if (rec.on) recPush(samples);   // the recorder gets every chunk the microphone delivers, before any filtering
     if (!state.rx || state.transmitting || !state.micOn) return;
     if (state.ctx.currentTime < state.resumeAt) return; // our own echo tail
     let text = null;
@@ -587,6 +589,68 @@ class Incoming {
     }
 }
 const bubbles = new Set();
+
+/* ------------------------------------------------------------ record (for testing) */
+
+// Saves exactly what the receiver is fed: the raw microphone samples at the
+// audio context's rate, as a 32-bit float mono WAV. The file name carries the
+// speed settings so the recording can be replayed into the decoder offline.
+const REC_MAX_S = 300;   // stop by itself after 5 minutes (about 55 MB at 48 kHz)
+const rec = { on: false, chunks: [], count: 0, start: 0, timer: 0 };
+
+function recPush(samples) {
+    rec.chunks.push(new Float32Array(samples));
+    rec.count += samples.length;
+    if (rec.count >= REC_MAX_S * state.ctx.sampleRate) recStop();
+}
+
+function recStart() {
+    if (!state.ctx || !state.micOn) { sys("Recording needs the microphone on"); return; }
+    rec.on = true; rec.chunks = []; rec.count = 0; rec.start = performance.now();
+    ui.rec.setAttribute("aria-pressed", "true");
+    recTick();
+    rec.timer = setInterval(recTick, 250);
+    sys(`Recording the microphone · ${speedText()}`);
+}
+
+function recTick() {
+    const s = Math.floor((performance.now() - rec.start) / 1000);
+    ui.recLabel.textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+
+function recStop() {
+    if (!rec.on) return;
+    rec.on = false;
+    clearInterval(rec.timer);
+    ui.rec.setAttribute("aria-pressed", "false");
+    ui.recLabel.textContent = "Record audio";
+    const rate = state.ctx.sampleRate, n = rec.count;
+    if (!n) { sys("Nothing was recorded"); return; }
+    const blob = wavFloat32(rec.chunks, n, rate);
+    rec.chunks = [];
+    const [tone, gap] = state.timing;
+    const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
+    const name = `wavetrx-${state.speed}-${tone}us-${gap}us-${state.freqs.map((f) => Math.round(f)).join("_")}Hz-${rate}-${stamp}.wav`;
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url; link.download = name;
+    document.body.appendChild(link); link.click(); link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    sys(`Recording saved · ${(n / rate).toFixed(1)} s · ${name}`);
+}
+
+// 32-bit float mono WAV (format 3, IEEE float)
+function wavFloat32(chunks, n, rate) {
+    const head = new DataView(new ArrayBuffer(44));
+    const str = (o, s) => { for (let i = 0; i < s.length; i++) head.setUint8(o + i, s.charCodeAt(i)); };
+    str(0, "RIFF"); head.setUint32(4, 36 + n * 4, true); str(8, "WAVE");
+    str(12, "fmt "); head.setUint32(16, 16, true); head.setUint16(20, 3, true); head.setUint16(22, 1, true);
+    head.setUint32(24, rate, true); head.setUint32(28, rate * 4, true); head.setUint16(32, 4, true); head.setUint16(34, 32, true);
+    str(36, "data"); head.setUint32(40, n * 4, true);
+    return new Blob([head, ...chunks], { type: "audio/wav" });
+}
+
+ui.rec.addEventListener("click", () => (rec.on ? recStop() : recStart()));
 
 /* ------------------------------------------------------------ transmit */
 

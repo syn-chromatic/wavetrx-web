@@ -219,6 +219,22 @@ body {
   .title-glass:not(.big) h1 { font-size: 24px; }
 }
 
+/* the record button sits left of the speed selector */
+.hdr-right { display: flex; align-items: center; gap: 8px; flex: none; }
+.rec-btn {
+  display: flex; align-items: center; justify-content: center; gap: 8px;
+  height: 34px; min-width: 34px; padding: 0 10px;
+  font: 400 13px/16px var(--font); color: var(--orange-text);
+  background: linear-gradient(#262220, #171412);
+  border: 0; border-radius: 8px;
+  box-shadow: inset 0 1px 3px #000, 0 0 0 1px #3a3530;
+  cursor: pointer; white-space: nowrap; font-variant-numeric: tabular-nums;
+}
+.rec-btn i { width: 12px; height: 12px; border-radius: 50%; background: #7a2a22; box-shadow: inset 0 1px 2px #0008; flex: none; }
+.rec-btn:focus-visible { outline: 2px solid var(--orange); outline-offset: 2px; }
+.rec-btn[aria-pressed="true"] i { background: #ff3b2f; box-shadow: 0 0 8px #ff3b2f, 0 0 16px #ff3b2f88; animation: rec-blink 1s steps(2, start) infinite; }
+.rec-btn[aria-pressed="true"] #rec-label { position: static; width: auto; height: auto; clip: auto; overflow: visible; margin: 0; }
+@keyframes rec-blink { to { opacity: .35; } }
 .speed { position: relative; flex: none; z-index: 5; }
 .speed-btn {
   display: flex; align-items: center; gap: 8px;
