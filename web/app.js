@@ -454,7 +454,7 @@ function onChunk(samples) {
   }
   if (text != null && text.length) {
     received(text);
-  } else if (state.locked && state.bits >= 2) {
+  } else if (state.locked && state.bits >= 8) {
     if (!state.incoming) state.incoming = new Incoming();
   } else if (!state.locked && state.incoming) {
     state.incoming.fail();
