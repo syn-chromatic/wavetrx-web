@@ -497,7 +497,7 @@ function transmit(message) {
   prog.className = "prog";
   el.appendChild(prog);
   ui.log.appendChild(el);
-  scrollDown();
+  scrollDown(true);
 
   state.transmitting = true;
   dropIncoming();
@@ -548,8 +548,26 @@ function sys(text) {
   scrollDown();
 }
 
-function scrollDown() {
-  ui.log.scrollTop = ui.log.scrollHeight;
+// The log follows new messages while it is at the bottom. If you scroll up
+// to read, it stays where you are until you send something.
+let pinned = true, touching = false;
+ui.log.addEventListener("scroll", () => {
+  pinned = ui.log.scrollHeight - ui.log.scrollTop - ui.log.clientHeight < 48;
+}, { passive: true });
+ui.log.addEventListener("touchstart", () => { touching = true; }, { passive: true });
+addEventListener("touchend", () => { touching = false; }, { passive: true });
+addEventListener("touchcancel", () => { touching = false; }, { passive: true });
+ui.log.addEventListener("wheel", () => { touching = true; setTimeout(() => { touching = false; }, 150); }, { passive: true });
+
+function scrollDown(force = false) {
+  if (force) pinned = true;
+  if (pinned) ui.log.scrollTop = ui.log.scrollHeight;
+}
+
+// bubbles keep changing size while they animate, so keep up with them
+function keepBottom() {
+  const log = ui.log;
+  if (pinned && !touching && log.scrollHeight - log.scrollTop - log.clientHeight > 1) log.scrollTop = log.scrollHeight;
 }
 
 /* ------------------------------------------------------------ display + animation */
@@ -579,6 +597,7 @@ function frame(now) {
     else drawScope(analyser);
   }
   for (const b of bubbles) b.draw(now, dt);
+  keepBottom();
   if (state.txJob) {
     const p = clamp((state.ctx.currentTime - state.txJob.startAt) / state.txJob.duration);
     state.txJob.prog.style.width = `${(p * 100).toFixed(1)}%`;

@@ -247,6 +247,8 @@ body {
   display: flex; flex-direction: column; gap: 10px;
   -webkit-overflow-scrolling: touch;
 }
+/* without this the log squeezes the bubbles instead of scrolling */
+.log > * { flex-shrink: 0; }
 .sys { align-self: center; text-align: center; font-size: 11px; color: var(--muted); letter-spacing: .3px; animation: rise .4s var(--ease) both; }
 .msg {
   max-width: 80%;
