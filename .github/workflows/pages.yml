@@ -52,6 +52,15 @@ jobs:
           wasm-bindgen --target web --no-typescript --out-dir web/pkg \
             target/wasm32-unknown-unknown/release/wavetrx_web.wasm
 
+      # Puts this commit's id in every file address the page loads and in
+      # version.json, which the page checks to reload an outdated copy.
+      - name: Stamp the build version
+        run: |
+          BUILD="${GITHUB_SHA::12}"
+          sed -i "s/__BUILD__/$BUILD/g" web/index.html web/app.js
+          printf '{"build":"%s"}\n' "$BUILD" > web/version.json
+          grep -c "$BUILD" web/index.html web/app.js
+
       - uses: actions/configure-pages@v5
 
       - uses: actions/upload-pages-artifact@v3

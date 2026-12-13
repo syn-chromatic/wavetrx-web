@@ -5,7 +5,12 @@ import init, {
   WebReceiver,
   pulse_timing,
   tone_frequencies,
-} from "./pkg/wavetrx_web.js";
+} from "./pkg/wavetrx_web.js?v=__BUILD__";
+
+// The deploy workflow replaces the BUILD placeholder below with the commit id,
+// here and in index.html, so every deploy loads its own files, not cached ones.
+const BUILD = "__BUILD__";
+const DEPLOYED = /^[0-9a-f]{7,40}$/.test(BUILD);   // false for a local copy
 
 const $ = (id) => document.getElementById(id);
 const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -65,10 +70,33 @@ try {
 
 // Load the Rust engine straight away, so sliding the switch can start audio
 // at once (phones only allow audio and the microphone inside that tap).
-const ready = init()
+const ready = init({ module_or_path: new URL(`./pkg/wavetrx_web_bg.wasm?v=${BUILD}`, import.meta.url) })
   .then(() => { state.wasm = true; })
   .catch((err) => { console.error(err); state.wasmError = err; })
   .finally(() => { ui.power.disabled = false; });
+
+/* ------------------------------------------------------------ always the latest version */
+
+// GitHub Pages lets browsers keep index.html for up to 10 minutes. On the
+// opening screen, ask which version is live (never cached) and, if it is a
+// newer one, reload under a new address so the browser fetches it fresh.
+async function checkForUpdate() {
+  if (!DEPLOYED || state.started) return;
+  try {
+    const res = await fetch(`version.json?t=${Date.now()}`, { cache: "no-store" });
+    const { build } = await res.json();
+    if (!build || build === BUILD || state.started) return;
+    const key = "wavetrx-reloaded-for";
+    if (sessionStorage.getItem(key) === build) return;   // reload at most once per version
+    sessionStorage.setItem(key, build);
+    location.replace(`${location.pathname}?v=${build}${location.hash}`);
+  } catch (_) { /* offline or blocked: keep this copy */ }
+}
+checkForUpdate();
+addEventListener("pageshow", (e) => { if (e.persisted) checkForUpdate(); });   // restored from back/forward
+document.addEventListener("visibilitychange", () => { if (!document.hidden) checkForUpdate(); });
+// tidy the address bar after such a reload
+if (new URLSearchParams(location.search).has("v")) history.replaceState(null, "", location.pathname + location.hash);
 
 /* ------------------------------------------------------------ power on */
 
@@ -218,7 +246,7 @@ async function openMic(first = false) {
   }
 
   if (!state.workletReady) {
-    await state.ctx.audioWorklet.addModule("tap-worklet.js");
+    await state.ctx.audioWorklet.addModule(`tap-worklet.js?v=${BUILD}`);
     state.tap = new AudioWorkletNode(state.ctx, "wavetrx-tap", {
       numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1],
     });
