@@ -486,6 +486,8 @@ class Incoming {
       measure.textContent = text;
       const r = measure.getBoundingClientRect();
       this.txt.textContent = text;
+      // the text gets its final width at once, so it never re-wraps while the bubble resizes
+      this.txt.style.width = `${Math.ceil(r.width) - 26}px`;
       this.el.style.width = `${Math.ceil(r.width)}px`;
       this.el.style.height = `${Math.ceil(r.height)}px`;
       this.el.classList.add("ok");
